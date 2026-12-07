@@ -3,6 +3,7 @@
 **/.next
 **/dist
 **/build
+**/target
 **/*.tsbuildinfo
 
 # ── Version control ──────────────────────────────────────────
@@ -33,6 +34,9 @@
 **/.mypy_cache
 
 # ── Agent tooling state ─────────────────────────────────────
+.codex
+.entire
+CLAUDE.md
 **/.omc
 **/.claude
 .claude-flow

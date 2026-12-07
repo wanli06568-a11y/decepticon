@@ -1,3 +1,4 @@
+mod public_dns;
 mod url_parts;
 mod yt_dlp;
 
@@ -12,6 +13,7 @@ pub mod providers;
 pub mod reporting;
 pub mod safety;
 pub mod scheduler;
+pub mod search_envelope;
 pub mod session_pool;
 pub mod transport;
 pub mod url_transforms;
