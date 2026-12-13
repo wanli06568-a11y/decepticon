@@ -15,7 +15,7 @@ use super::kg_candidate::engagement;
 const REVISION: &str = "MATCH (n) WHERE n.engagement = $engagement \
 RETURN coalesce(max(n.lastupdated), 0) AS rev";
 
-const CANONICAL_KINDS: &[&str] = &[
+pub(super) const CANONICAL_KINDS: &[&str] = &[
     "Host",
     "Network",
     "Domain",
@@ -70,7 +70,7 @@ const CANONICAL_KINDS: &[&str] = &[
     "Technology",
 ];
 
-const CANONICAL_EDGE_KINDS: &[&str] = &[
+pub(super) const CANONICAL_EDGE_KINDS: &[&str] = &[
     "HOSTS",
     "RESOLVES_TO",
     "CONTAINS",
@@ -215,7 +215,7 @@ fn safe_edge_kind(kind: &str) -> bool {
             .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit() || *byte == b'_')
 }
 
-fn legacy_id(kind: &str, key: &str) -> String {
+pub(super) fn legacy_id(kind: &str, key: &str) -> String {
     let digest = Sha1::digest(format!("{kind}::{key}").as_bytes());
     let mut id = String::with_capacity(16);
     for byte in &digest[..8] {
@@ -248,7 +248,7 @@ fn python_label(value: &Value) -> String {
     }
 }
 
-fn flatten_props(raw: Option<&Value>, edge: bool) -> Map<String, Value> {
+pub(super) fn flatten_props(raw: Option<&Value>, edge: bool) -> Map<String, Value> {
     let mut props = Map::new();
     let Some(Value::Object(values)) = raw else {
         return props;
@@ -705,7 +705,7 @@ fn tool_with_store(
     ).into_ref())
 }
 
-/// Build a dormant KG writer with a trusted role supplied by the host.
+/// Build a KG writer with a trusted role supplied by the host.
 pub fn neo4j_tool(store: Arc<Neo4jObservationStore>, role: String) -> Result<ToolRef, String> {
     tool_with_store(store, role)
 }
@@ -917,6 +917,7 @@ mod tests {
             tools: vec![tool_with_store(store.clone(), "trusted-analyst".into()).unwrap()],
             model_info: ModelInfo::default(),
             step_budget: None,
+            budget: None,
             sandbox_notification: None,
             model_override: None,
             run_controls: None,
@@ -977,6 +978,7 @@ mod tests {
             tools: vec![tool_with_store(store.clone(), "trusted-analyst".into()).unwrap()],
             model_info: ModelInfo::default(),
             step_budget: None,
+            budget: None,
             sandbox_notification: None,
             model_override: None,
             run_controls: None,

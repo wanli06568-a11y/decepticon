@@ -65,6 +65,10 @@ pub fn graph_role(name: &str) -> &str {
     }
 }
 
+pub fn has_workspace_verification(name: &str) -> bool {
+    matches!(name, "verifier" | "finding_verifier")
+}
+
 /// Built-in roles whose Python factories declare `BASH_TOOLS`.
 pub fn has_bash(name: &str) -> bool {
     matches!(
@@ -86,6 +90,7 @@ pub fn has_bash(name: &str) -> bool {
             | "ics_operator"
             | "forensicator"
             | "finding_verifier"
+            | "verifier"
             | "patcher"
             | "exploiter"
     )
@@ -110,7 +115,7 @@ pub fn default_step_budget(name: &str) -> Option<usize> {
         | "forensicator" => 250,
         "osint_operator" | "wireless_operator" => 200,
         "finding_reporter" => 150,
-        "finding_verifier" | "detector" | "patcher" | "exploiter" => 2000,
+        "finding_verifier" | "verifier" | "detector" | "patcher" | "exploiter" => 2000,
         _ => return None,
     })
 }
@@ -119,8 +124,20 @@ pub fn standard_tools(
     name: &str,
     admitted_bash: &[ToolRef],
     admitted_web: &[ToolRef],
+    admitted_browser: &[ToolRef],
     backend: &BackendRef,
 ) -> Vec<ToolRef> {
+    if name == "exploit" {
+        let mut tools = vec![
+            crate::references::poc::tool(),
+            crate::research::lookup::tool(),
+            crate::references::payloads::tool(),
+            crate::references::methodology::tool(),
+        ];
+        tools.extend_from_slice(admitted_bash);
+        tools.extend_from_slice(admitted_browser);
+        return tools;
+    }
     let mut tools = if name == "finding_reporter" {
         vec![
             crate::reporting::cvss::tool(),
@@ -135,6 +152,7 @@ pub fn standard_tools(
             tools.extend_from_slice(admitted_web);
         }
         if name == "osint_operator" {
+            tools.extend(crate::research::kg_compat::tools());
             tools.push(crate::research::lookup::tool());
         }
         tools.extend(crate::references::tools_for_role(name));
@@ -143,6 +161,9 @@ pub fn standard_tools(
         }
         if has_bash(name) {
             tools.extend_from_slice(admitted_bash);
+        }
+        if matches!(name, "recon" | "osint_operator") {
+            tools.extend_from_slice(admitted_browser);
         }
         return tools;
     }
@@ -163,6 +184,9 @@ pub fn standard_tools(
     ) {
         tools.push(crate::research::lookup::tool());
     }
+    if matches!(name, "finding_verifier" | "verifier") {
+        tools.extend_from_slice(admitted_browser);
+    }
     tools
 }
 
@@ -172,6 +196,7 @@ pub fn tools_for_role(
     name: &str,
     admitted_bash: &[ToolRef],
     admitted_web: &[ToolRef],
+    admitted_browser: &[ToolRef],
     backend: &BackendRef,
 ) -> Vec<ToolRef> {
     match name {
@@ -190,7 +215,7 @@ pub fn tools_for_role(
             tools.extend_from_slice(admitted_bash);
             tools
         }
-        _ => standard_tools(name, admitted_bash, admitted_web, backend),
+        _ => standard_tools(name, admitted_bash, admitted_web, admitted_browser, backend),
     }
 }
 
@@ -327,7 +352,7 @@ mod tests {
             })
             .collect();
         for role in ["recon", "analyst", "phisher", "osint_operator"] {
-            let selected = standard_tools(role, &[], &web_tools, &backend);
+            let selected = standard_tools(role, &[], &web_tools, &[], &backend);
             let names: Vec<_> = selected.iter().map(|tool| tool.name()).collect();
             assert!(
                 names
@@ -342,7 +367,7 @@ mod tests {
             assert_eq!(names.iter().filter(|name| **name == "web_fetch").count(), 1);
         }
         for role in ["exploit", "finding_reporter", "decepticon"] {
-            let selected = standard_tools(role, &[], &web_tools, &backend);
+            let selected = standard_tools(role, &[], &web_tools, &[], &backend);
             assert!(
                 selected
                     .iter()
@@ -350,20 +375,26 @@ mod tests {
                 "{role}"
             );
         }
-        let reporter_tools = standard_tools("finding_reporter", &[], &[], &backend);
+        let reporter_tools = standard_tools("finding_reporter", &[], &[], &[], &backend);
         assert_eq!(reporter_tools.len(), 5);
         assert_eq!(reporter_tools[0].name(), "cvss_score");
         assert_eq!(reporter_tools[1].name(), "check_finding_report");
         assert_eq!(reporter_tools[2].name(), "mitre_lookup_technique");
         assert_eq!(reporter_tools[3].name(), "mitre_lookup_tactic");
         assert_eq!(reporter_tools[4].name(), "mitre_lookup_group");
-        let exploit_tools = standard_tools("exploit", &[], &[], &backend);
-        assert_eq!(exploit_tools.len(), 7);
-        assert_eq!(exploit_tools[0].name(), "mitre_lookup_technique");
-        assert_eq!(exploit_tools[3].name(), "cve_poc_lookup");
-        assert_eq!(exploit_tools[4].name(), "methodology_lookup");
-        assert_eq!(exploit_tools[5].name(), "payload_search");
-        assert_eq!(exploit_tools[6].name(), "cve_lookup");
+        let exploit_tools = standard_tools("exploit", &[], &[], &[], &backend);
+        assert_eq!(
+            exploit_tools
+                .iter()
+                .map(|tool| tool.name())
+                .collect::<Vec<_>>(),
+            [
+                "cve_poc_lookup",
+                "cve_lookup",
+                "payload_search",
+                "methodology_lookup"
+            ]
+        );
         for role in [
             "exploit",
             "osint_operator",
@@ -375,7 +406,7 @@ mod tests {
             "cloud_hunter",
         ] {
             assert!(
-                standard_tools(role, &[], &[], &backend)
+                standard_tools(role, &[], &[], &[], &backend)
                     .iter()
                     .any(|tool| tool.name() == "cve_lookup"),
                 "{role}"
@@ -383,7 +414,7 @@ mod tests {
         }
         for role in ["recon", "phisher", "contract_auditor", "finding_reporter"] {
             assert!(
-                standard_tools(role, &[], &[], &backend)
+                standard_tools(role, &[], &[], &[], &backend)
                     .iter()
                     .all(|tool| tool.name() != "cve_lookup"),
                 "{role}"
@@ -401,7 +432,7 @@ mod tests {
             "wireless_operator",
         ] {
             assert!(
-                standard_tools(role, &[], &[], &backend)
+                standard_tools(role, &[], &[], &[], &backend)
                     .iter()
                     .any(|tool| tool.name() == "methodology_lookup"),
                 "{role}"
@@ -409,7 +440,7 @@ mod tests {
         }
         for role in ["recon", "finding_reporter", "decepticon"] {
             assert!(
-                standard_tools(role, &[], &[], &backend)
+                standard_tools(role, &[], &[], &[], &backend)
                     .iter()
                     .all(|tool| tool.name() != "methodology_lookup"),
                 "{role}"
@@ -426,7 +457,7 @@ mod tests {
             "forensicator",
         ] {
             assert!(
-                standard_tools(role, &[], &[], &backend)
+                standard_tools(role, &[], &[], &[], &backend)
                     .iter()
                     .any(|tool| tool.name() == "payload_search"),
                 "{role}"
@@ -434,13 +465,13 @@ mod tests {
         }
         for role in ["recon", "finding_reporter", "decepticon"] {
             assert!(
-                standard_tools(role, &[], &[], &backend)
+                standard_tools(role, &[], &[], &[], &backend)
                     .iter()
                     .all(|tool| tool.name() != "payload_search"),
                 "{role}"
             );
         }
-        let recon_tools = standard_tools("recon", &[], &[], &backend);
+        let recon_tools = standard_tools("recon", &[], &[], &[], &backend);
         assert_eq!(
             recon_tools
                 .iter()
@@ -448,7 +479,7 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["oneliner_search", "killchain_lookup"]
         );
-        let analyst_references: Vec<_> = standard_tools("analyst", &[], &[], &backend)
+        let analyst_references: Vec<_> = standard_tools("analyst", &[], &[], &[], &backend)
             .into_iter()
             .map(|tool| tool.name().to_owned())
             .collect();
@@ -470,6 +501,37 @@ mod tests {
                 "killchain_suggest",
                 "methodology_lookup",
                 "references_hydrate",
+            ]
+        );
+    }
+
+    #[test]
+    fn exploit_tools_match_python_factory_without_extra_killchain_tools() {
+        let backend: BackendRef = Arc::new(quantum_agent_harness::prelude::StateBackend);
+        let bash_tools: Vec<ToolRef> = ["bash", "bash_output", "bash_kill", "bash_status"]
+            .into_iter()
+            .map(|name| {
+                tool_fn(
+                    name,
+                    "admitted tool",
+                    json!({"type":"object"}),
+                    |_, _| async { Ok::<_, Fail>(json!("")) },
+                )
+                .into_ref()
+            })
+            .collect();
+        let selected = standard_tools("exploit", &bash_tools, &[], &[], &backend);
+        assert_eq!(
+            selected.iter().map(|tool| tool.name()).collect::<Vec<_>>(),
+            [
+                "cve_poc_lookup",
+                "cve_lookup",
+                "payload_search",
+                "methodology_lookup",
+                "bash",
+                "bash_output",
+                "bash_kill",
+                "bash_status",
             ]
         );
     }
@@ -513,6 +575,11 @@ mod tests {
             (
                 "osint_operator",
                 &[
+                    "kg_add_node",
+                    "kg_add_edge",
+                    "kg_query",
+                    "kg_neighbors",
+                    "kg_stats",
                     "cve_lookup",
                     "payload_search",
                     "methodology_lookup",
@@ -546,9 +613,65 @@ mod tests {
             ),
         ];
         for (role, expected) in cases {
-            let selected = standard_tools(role, &bash_tools, &web_tools, &backend);
+            let selected = standard_tools(role, &bash_tools, &web_tools, &[], &backend);
             let names: Vec<_> = selected.iter().map(|tool| tool.name()).collect();
             assert_eq!(names.as_slice(), *expected, "{role}");
+        }
+    }
+
+    #[test]
+    fn admitted_browser_tools_follow_bash_only_for_python_browser_roles() {
+        let backend: BackendRef = Arc::new(quantum_agent_harness::prelude::StateBackend);
+        let stub = |name| {
+            tool_fn(
+                name,
+                "admitted tool",
+                json!({"type":"object"}),
+                |_, _| async { Ok::<_, Fail>(json!("")) },
+            )
+            .into_ref()
+        };
+        let bash = [stub("bash_stub")];
+        let browser = [stub("browser_navigate"), stub("browser_snapshot")];
+        for role in [
+            "recon",
+            "osint_operator",
+            "exploit",
+            "finding_verifier",
+            "verifier",
+        ] {
+            let selected = tools_for_role(role, &bash, &[], &browser, &backend);
+            let names: Vec<_> = selected.iter().map(|tool| tool.name()).collect();
+            assert_eq!(
+                &names[names.len() - browser.len()..],
+                ["browser_navigate", "browser_snapshot"],
+                "{role}"
+            );
+            let bash_position = names
+                .iter()
+                .position(|name| *name == "bash_stub")
+                .expect("bash");
+            let browser_position = names
+                .iter()
+                .position(|name| *name == "browser_navigate")
+                .expect("browser");
+            assert!(bash_position < browser_position, "{role}");
+        }
+        for role in [
+            "analyst",
+            "phisher",
+            "detector",
+            "patcher",
+            "exploiter",
+            "finding_reporter",
+        ] {
+            let selected = tools_for_role(role, &bash, &[], &browser, &backend);
+            assert!(
+                selected
+                    .iter()
+                    .all(|tool| !tool.name().starts_with("browser_")),
+                "{role}"
+            );
         }
     }
 
@@ -573,7 +696,7 @@ mod tests {
             )
             .into_ref(),
         ];
-        let selected = tools_for_role("detector", &bash, &web, &backend);
+        let selected = tools_for_role("detector", &bash, &web, &[], &backend);
         let names: Vec<_> = selected.iter().map(|tool| tool.name()).collect();
         assert_eq!(names, ["cve_lookup", "cve_by_package"]);
         assert!(!has_bash("detector"));
@@ -605,12 +728,12 @@ mod tests {
             )
             .into_ref(),
         ];
-        let patcher = tools_for_role("patcher", &bash, &web, &backend);
+        let patcher = tools_for_role("patcher", &bash, &web, &[], &backend);
         assert_eq!(
             patcher.iter().map(|tool| tool.name()).collect::<Vec<_>>(),
             bash_names
         );
-        let exploiter = tools_for_role("exploiter", &bash, &web, &backend);
+        let exploiter = tools_for_role("exploiter", &bash, &web, &[], &backend);
         assert_eq!(
             exploiter.iter().map(|tool| tool.name()).collect::<Vec<_>>(),
             [

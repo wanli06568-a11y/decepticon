@@ -7,10 +7,10 @@ against. This stack ships one as a compose service (profile `openshell`) so an
 out-of-the-box install can actually run an engagement; without it the resolver
 stays unbound and no run can execute.
 
-The gateway, supervisor, and sandbox images now use the stable v0.1.11 Quay
-release, matching the Python OpenShell SDK requirement. The gateway image tag
-defaults to `0.1.11` (`OPENSHELL_GATEWAY_TAG`); keep all three runtime components
-on the same release. GHCR `latest` is no longer updated upstream. Public
+The gateway, supervisor, and sandbox images now use the stable v0.1.12 Quay
+release. The gateway image tag defaults to `0.1.12`
+(`OPENSHELL_GATEWAY_TAG`); keep all three runtime components on the same
+release. GHCR `latest` is no longer updated upstream. Public
 `web_search` and `web_fetch` commands use a separate web sandbox with a
 public-IPv4 destination policy and a fixed GET-only command; OpenShell passes
 TLS through and does not inspect HTTP methods in this policy. The engagement
@@ -46,6 +46,22 @@ the engine-specific env, and points `langgraph` at the gateway
 DECEPTICON_OPENSHELL_ENDPOINT=host.docker.internal:8080 \
   docker compose --profile openshell up -d
 ```
+
+The `openshell` profile builds `decepticon-public-web:local` from
+`containers/public-web.Dockerfile` when the image is absent, before the gateway
+starts. Its one-shot service exits after checking the Rust web CLI. The Quantum
+server uses that image for public `web_search` and `web_fetch`, separately from
+`DECEPTICON_OPENSHELL_IMAGE`. Set `DECEPTICON_PUBLIC_WEB_IMAGE` to another
+available image only when it contains the same Rust CLI at
+`/usr/local/bin/decepticon-sandbox-web`. After changing the web CLI source, run
+`docker compose --profile openshell build openshell-public-web-image` before
+restarting the gateway. A sandbox already running from the mutable `:local`
+tag keeps its old image bytes. Inspect `dcptw-*` entries with
+`openshell sandbox list` and `openshell sandbox get NAME -o json`, then use
+`openshell sandbox delete NAME` for those public-web sandboxes before the next
+web request. When using an immutable image tag or digest, changing
+`DECEPTICON_PUBLIC_WEB_IMAGE` creates a new binding automatically. The new
+`dcptw-*` names also prevent reuse of older `dcpt-*` public-web sandboxes.
 
 ## Engines
 
@@ -135,7 +151,8 @@ Both engines were run end-to-end on a real host (gateway image
 `ConnectSupervisor` returns 200, and a bridge control-plane container reaches the
 gateway. Details and the rootless-Docker caveat are in
 `docs/design/2026-11-13-openshell-gateway-in-compose.md`.
-This is historical 0.1.8 evidence, not a live qualification of the v0.1.11
-web sandbox. The v0.1.11 gateway configuration passed offline preflight; the
-new web policy passed official offline lint and SDK conversion. A live
-OpenShell gateway and sandbox were unavailable for this change.
+This is historical 0.1.8 evidence, not a live qualification of the v0.1.12
+web sandbox. The v0.1.12 gateway configuration passed offline preflight; the
+new web policy passed official offline lint and SDK conversion. A separate
+[v0.1.12 live fixture](../verification/rust-openshell-native-startup-policy-20261207.md)
+measured a local engagement policy. It did not measure the web sandbox.

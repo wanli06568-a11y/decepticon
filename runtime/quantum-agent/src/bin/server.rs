@@ -1,21 +1,32 @@
 use std::{collections::BTreeMap, sync::Arc};
 
+#[cfg(unix)]
+use decepticon_quantum_runtime::opscontrol::{self, OpsClient, OpsNotificationMiddleware};
 use decepticon_quantum_runtime::{
     AgentBuild,
     agent::prompt,
     bash::admitted_bash_tools,
-    build_agent, build_autohunt_agent, build_delegated_agent,
+    browser::admitted_browser_tools,
+    budget::{BudgetLimits, BudgetMiddleware, proxy::ProxyBudgetClient},
+    build_agent, build_agent_with_kg, build_agent_with_ops, build_autohunt_agent,
+    build_delegated_agent_with_kg,
+    kg_context::KgContextMiddleware,
     model_override::ModelOverrideMiddleware,
     operator_api, planning,
+    research::{
+        kg_ingest_tool,
+        kg_record::{self, Neo4jObservationStore},
+    },
     role_models::{RoleModelAssignment, RoleModelCatalog},
     roles,
     run_controls::RunControlsMiddleware,
     sandbox::{
-        backend::admitted_engagement_backend, local::LocalBindingResolver, roe::PolicyOptions,
+        backend::admitted_engagement_backend, local::LocalBindingResolver,
+        public_web::PublicWebSandbox, roe::PolicyOptions,
     },
     sandbox_notification::SandboxNotificationMiddleware,
-    step_budget,
-    web::admitted_web_tools,
+    slots, step_budget, verification,
+    web::public_web_tools,
 };
 use openshell_sdk::{ClientConfig, OpenShellClient, ServiceStatus};
 use quantum_agent_api::launch::Setup;
@@ -28,9 +39,140 @@ struct SpecialistEnvironment {
     model_template: OpenAiConfig,
     language: String,
     backend: BackendRef,
+    admitted_backend: Option<BackendRef>,
     bash_tools: Vec<ToolRef>,
     web_tools: Vec<ToolRef>,
+    verification_tool: Option<ToolRef>,
+    browser_tools: Vec<ToolRef>,
     sandbox_notification: Option<MiddlewareRef>,
+
+    kg: Option<Arc<KgGraphServices>>,
+    budget: BudgetEnvironment,
+}
+
+struct KgGraphServices {
+    context: MiddlewareRef,
+    writer: Arc<Neo4jObservationStore>,
+}
+
+fn has_kg_slot(role: &str) -> bool {
+    slots::builtin_slot_contract()
+        .for_role(role)
+        .is_some_and(|role_slots| role_slots.iter().any(|slot| slot == "kg"))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum KgToolKind {
+    Record,
+    Ingest,
+}
+
+fn kg_tool_manifest(
+    role: &str,
+    kg_configured: bool,
+    admitted_backend: bool,
+) -> &'static [KgToolKind] {
+    if !has_kg_slot(role) || !kg_configured {
+        &[]
+    } else if admitted_backend {
+        &[KgToolKind::Record, KgToolKind::Ingest]
+    } else {
+        &[KgToolKind::Record]
+    }
+}
+
+fn kg_prompt_notice(
+    role: &str,
+    kg_configured: bool,
+    admitted_backend: bool,
+) -> Option<&'static str> {
+    if !has_kg_slot(role) {
+        None
+    } else if !kg_configured {
+        Some(
+            "<RUNTIME_TOOL_AVAILABILITY>KG context, kg_record, and kg_ingest are unavailable because Neo4j is unavailable. Do not claim that graph observations were saved.</RUNTIME_TOOL_AVAILABILITY>",
+        )
+    } else if !admitted_backend {
+        Some(
+            "<RUNTIME_TOOL_AVAILABILITY>kg_record is available. kg_ingest is unavailable because no admitted OpenShell workspace backend is configured. Do not claim that scanner artifacts were ingested.</RUNTIME_TOOL_AVAILABILITY>",
+        )
+    } else {
+        None
+    }
+}
+
+fn kg_graph_services() -> Result<Option<Arc<KgGraphServices>>, String> {
+    let configured = [
+        "DECEPTICON_NEO4J_URI",
+        "DECEPTICON_NEO4J_USER",
+        "DECEPTICON_NEO4J_PASSWORD",
+        "DECEPTICON_NEO4J_DATABASE",
+    ]
+    .iter()
+    .any(|name| std::env::var_os(name).is_some());
+    if !configured {
+        return Ok(None);
+    }
+    tokio::task::block_in_place(|| {
+        tokio::runtime::Handle::current().block_on(async {
+            let writer = Arc::new(Neo4jObservationStore::from_env().await?);
+            let context = Arc::new(KgContextMiddleware::from_env().await?);
+            Ok(Some(Arc::new(KgGraphServices { context, writer })))
+        })
+    })
+}
+
+fn optional_kg<T>(result: Result<Option<T>, String>) -> Option<T> {
+    match result {
+        Ok(kg) => kg,
+        Err(error) => {
+            let reason = match error.as_str() {
+                "missing required DECEPTICON_NEO4J_URI" => "DECEPTICON_NEO4J_URI is missing",
+                "missing required DECEPTICON_NEO4J_USER" => "DECEPTICON_NEO4J_USER is missing",
+                "missing required DECEPTICON_NEO4J_PASSWORD" => {
+                    "DECEPTICON_NEO4J_PASSWORD is missing"
+                }
+                _ => "Neo4j initialization failed",
+            };
+            eprintln!("KG slot skipped: {reason}");
+            None
+        }
+    }
+}
+
+#[derive(Clone)]
+struct BudgetEnvironment {
+    limits: BudgetLimits,
+    proxy: Option<Arc<ProxyBudgetClient>>,
+}
+
+impl BudgetEnvironment {
+    fn new(model_base_url: &str, key_file: &str) -> Result<Self, String> {
+        let limits = BudgetLimits::from_env();
+        let proxy = limits
+            .enabled()
+            .then(|| ProxyBudgetClient::new(model_base_url, key_file.into()))
+            .transpose()?;
+        Ok(Self { limits, proxy })
+    }
+
+    fn for_role(
+        &self,
+        role: &str,
+        primary: String,
+        default_fallbacks: Vec<String>,
+    ) -> Option<MiddlewareRef> {
+        self.proxy.as_ref().map(|proxy| {
+            Arc::new(BudgetMiddleware::new(
+                self.limits,
+                role.into(),
+                primary,
+                default_fallbacks,
+                proxy.spend_reader(),
+                proxy.pricing_verifier(),
+            )) as MiddlewareRef
+        })
+    }
 }
 
 fn role_model(
@@ -66,6 +208,8 @@ struct OpenShellGraphTools {
     backend: BackendRef,
     bash: Vec<ToolRef>,
     web: Vec<ToolRef>,
+    verification: ToolRef,
+    browser: Vec<ToolRef>,
     notification: MiddlewareRef,
 }
 
@@ -84,7 +228,7 @@ impl SpecialistEnvironment {
             role_model(&self.assignments, &self.model_template, role)
                 .map_err(|error| Fail::Py("ValueError", error))?;
         let has_bash = roles::has_bash(name) && !self.bash_tools.is_empty();
-        let specialist_prompt = prompt::render_at(
+        let mut specialist_prompt = prompt::render_at(
             name,
             has_bash,
             chrono::Utc::now(),
@@ -93,15 +237,65 @@ impl SpecialistEnvironment {
             claude_compat_enabled(),
         )
         .map_err(|error| Fail::Py("ValueError", error))?;
+
+        if let Some(notice) =
+            kg_prompt_notice(role, self.kg.is_some(), self.admitted_backend.is_some())
+        {
+            specialist_prompt.push_str("\n\n");
+            specialist_prompt.push_str(notice);
+        }
+        let mut tools = Vec::new();
+        if roles::has_workspace_verification(name) {
+            tools.extend(self.verification_tool.clone());
+        }
+        tools.extend(roles::tools_for_role(
+            name,
+            &self.bash_tools,
+            &self.web_tools,
+            &self.browser_tools,
+            &self.backend,
+        ));
+        let kg_context = if let Some(kg) = &self.kg {
+            let manifest = kg_tool_manifest(role, true, self.admitted_backend.is_some());
+            for kind in manifest {
+                let tool = match kind {
+                    KgToolKind::Record => kg_record::neo4j_tool(kg.writer.clone(), role.to_owned()),
+                    KgToolKind::Ingest => kg_ingest_tool::neo4j_tool(
+                        self.admitted_backend
+                            .clone()
+                            .expect("ingest manifest requires admitted backend"),
+                        kg.writer.clone(),
+                        role.to_owned(),
+                    ),
+                }
+                .map_err(|error| Fail::Py("ValueError", error))?;
+                tools.push(tool);
+            }
+            if manifest.is_empty() {
+                None
+            } else {
+                Some(kg.context.clone())
+            }
+        } else {
+            None
+        };
+
+        let budget = self.budget.for_role(
+            role,
+            assignment.primary.clone(),
+            assignment.fallbacks.clone(),
+        );
+
         let options = AgentBuild {
             model,
             role: role.into(),
             system_prompt: specialist_prompt,
             backend: self.backend.clone(),
             subagents: vec![],
-            tools: roles::tools_for_role(name, &self.bash_tools, &self.web_tools, &self.backend),
+            tools,
             model_info,
             step_budget: roles::default_step_budget(name),
+            budget,
             sandbox_notification: if name == "detector" {
                 None
             } else {
@@ -118,9 +312,9 @@ impl SpecialistEnvironment {
             ))),
         };
         if delegated {
-            build_delegated_agent(options, name)
+            build_delegated_agent_with_kg(options, name, kg_context)
         } else {
-            build_agent(options)
+            build_agent_with_kg(options, kg_context)
         }
     }
 }
@@ -202,6 +396,14 @@ fn openshell_graph_tools() -> Result<Option<OpenShellGraphTools>, String> {
     let image = std::env::var("DECEPTICON_OPENSHELL_IMAGE")
         .ok()
         .filter(|value| !value.trim().is_empty());
+    let public_web_image = std::env::var("DECEPTICON_PUBLIC_WEB_IMAGE")
+        .ok()
+        .filter(|value| !value.trim().is_empty());
+    let public_web = Arc::new(PublicWebSandbox::new(
+        client.clone(),
+        workspace.clone(),
+        public_web_image,
+    )?);
     let resolver = Arc::new(LocalBindingResolver::new(
         client,
         workspace,
@@ -211,7 +413,14 @@ fn openshell_graph_tools() -> Result<Option<OpenShellGraphTools>, String> {
     Ok(Some(OpenShellGraphTools {
         backend: admitted_engagement_backend(resolver.clone()),
         bash: admitted_bash_tools(resolver.clone()),
-        web: admitted_web_tools(resolver.clone()),
+
+        web: public_web_tools(public_web),
+        verification: verification::admitted_tool(resolver.clone()),
+        browser: admitted_browser_tools(
+            resolver.clone(),
+            &std::env::var("DECEPTICON_BROWSER_PROVIDER").unwrap_or_default(),
+        ),
+
         notification: Arc::new(SandboxNotificationMiddleware::admitted(resolver)),
     }))
 }
@@ -228,7 +437,6 @@ fn main() {
         );
     }
     quantum_agent_api::launch::main_with(|setup: &mut Setup| {
-        setup.routes(operator_api::routes());
         let base_url = required("DECEPTICON_QUANTUM_MODEL_BASE_URL")?;
         let key_file = required("DECEPTICON_QUANTUM_MODEL_KEY_FILE")?;
         if std::fs::read_to_string(&key_file)
@@ -255,36 +463,70 @@ fn main() {
         }
         let assignments =
             Arc::new(RoleModelCatalog::builtin().resolve(&|key| std::env::var(key).ok())?);
+        let budget = BudgetEnvironment::new(&base_url, &key_file)?;
         let template = OpenAiConfig::new(base_url, "unused-template-model").api_key_file(key_file);
         let (model, model_info, model_config, coordinator_assignment) =
             role_model(&assignments, &template, "decepticon")?;
         let prompt = system_prompt(&coordinator_assignment.primary)?;
         let language = std::env::var("DECEPTICON_LANGUAGE").unwrap_or_default();
-        let (backend, specialist_bash_tools, specialist_web_tools, sandbox_notification) =
-            openshell_graph_tools()?
-                .map(|tools| {
-                    (
-                        tools.backend,
-                        tools.bash,
-                        tools.web,
-                        Some(tools.notification),
-                    )
-                })
-                .unwrap_or_else(|| (Arc::new(StateBackend), Vec::new(), Vec::new(), None));
+
+        #[cfg(unix)]
+        let opscontrol = OpsClient::from_env()
+            .map_err(|error| format!("cannot configure opscontrol socket: {error}"))?;
+        #[cfg(unix)]
+        let opscontrol = opscontrol.map(Arc::new);
+        let (
+            backend,
+            admitted_backend,
+            specialist_bash_tools,
+            specialist_web_tools,
+            verification_tool,
+            specialist_browser_tools,
+            sandbox_notification,
+        ) = openshell_graph_tools()?
+            .map(|tools| {
+                (
+                    tools.backend.clone(),
+                    Some(tools.backend),
+                    tools.bash,
+                    tools.web,
+                    Some(tools.verification),
+                    tools.browser,
+                    Some(tools.notification),
+                )
+            })
+            .unwrap_or_else(|| {
+                (
+                    Arc::new(StateBackend),
+                    None,
+                    Vec::new(),
+                    Vec::new(),
+                    None,
+                    Vec::new(),
+                    None,
+                )
+            });
+        let kg = optional_kg(kg_graph_services());
         let specialist_environment = SpecialistEnvironment {
             assignments: assignments.clone(),
             model_template: template.clone(),
             language: language.clone(),
             backend: backend.clone(),
+            admitted_backend,
             bash_tools: specialist_bash_tools,
             web_tools: specialist_web_tools,
+            verification_tool,
+            browser_tools: specialist_browser_tools,
             sandbox_notification: sandbox_notification.clone(),
+            kg,
+            budget: budget.clone(),
         };
         let planning_root = std::env::var("DECEPTICON_QUANTUM_PLANNING_ROOT")
             .unwrap_or_else(|_| "/workspace".into());
         let planning_assignments = assignments.clone();
         let planning_template = template.clone();
         let planning_language = language.clone();
+        let planning_budget = budget.clone();
         let planning_graph = move |graph_name: &'static str| {
             let role = roles::graph_role(graph_name);
             let (planning_model, planning_model_info, planning_model_config, planning_assignment) =
@@ -302,6 +544,11 @@ fn main() {
                 claude_compat_enabled(),
             )
             .map_err(|error| Fail::Py("ValueError", error))?;
+            let budget = planning_budget.for_role(
+                role,
+                planning_assignment.primary.clone(),
+                planning_assignment.fallbacks.clone(),
+            );
             let options = AgentBuild {
                 model: planning_model.clone(),
                 role: role.into(),
@@ -314,6 +561,7 @@ fn main() {
                 ],
                 model_info: planning_model_info.clone(),
                 step_budget: Some(200),
+                budget,
                 sandbox_notification: None,
                 model_override: Some(Arc::new(ModelOverrideMiddleware::openai(
                     role.into(),
@@ -342,31 +590,126 @@ fn main() {
             setup.graph(&graph_id, move || environment.build(&role_name))?;
             setup.describe(&graph_id, &spec.description);
         }
+        #[cfg(unix)]
+        let ops_notification = opscontrol.as_ref().map(|client| {
+            Arc::new(OpsNotificationMiddleware::new(client.clone())) as MiddlewareRef
+        });
+        #[cfg(not(unix))]
+        let ops_notification: Option<MiddlewareRef> = None;
         setup.graph("decepticon", move || {
             let subagents = roles::compile_standard_subagents(|spec| {
                 specialist_environment.build_delegated(&spec.name)
             })?;
-            build_agent(AgentBuild {
-                model: model.clone(),
-                role: "decepticon".into(),
-                system_prompt: prompt.clone(),
-                backend: backend.clone(),
-                subagents,
-                tools: decepticon_quantum_runtime::attack_lookup::tools_for_role("decepticon"),
-                model_info: model_info.clone(),
-                step_budget: Some(step_limit),
-                sandbox_notification: sandbox_notification.clone(),
-                model_override: Some(Arc::new(ModelOverrideMiddleware::openai(
-                    "decepticon".into(),
-                    model_config.clone(),
-                ))),
-                run_controls: Some(Arc::new(RunControlsMiddleware::openai_with_defaults(
-                    "decepticon".into(),
-                    model_config.clone(),
-                    coordinator_assignment.fallbacks.clone(),
-                ))),
-            })
+            #[cfg(unix)]
+            let ops_tools = opscontrol
+                .as_ref()
+                .map(|client| opscontrol::tools(client.clone()))
+                .unwrap_or_default();
+            #[cfg(not(unix))]
+            let ops_tools = Vec::new();
+            let mut coordinator_tools =
+                decepticon_quantum_runtime::attack_lookup::tools_for_role("decepticon");
+            coordinator_tools.extend(ops_tools);
+            let coordinator_budget = budget.for_role(
+                "decepticon",
+                coordinator_assignment.primary.clone(),
+                coordinator_assignment.fallbacks.clone(),
+            );
+            build_agent_with_ops(
+                AgentBuild {
+                    model: model.clone(),
+                    role: "decepticon".into(),
+                    system_prompt: prompt.clone(),
+                    backend: backend.clone(),
+                    subagents,
+                    tools: coordinator_tools,
+                    model_info: model_info.clone(),
+                    step_budget: Some(step_limit),
+                    budget: coordinator_budget,
+                    sandbox_notification: sandbox_notification.clone(),
+                    model_override: Some(Arc::new(ModelOverrideMiddleware::openai(
+                        "decepticon".into(),
+                        model_config.clone(),
+                    ))),
+                    run_controls: Some(Arc::new(RunControlsMiddleware::openai_with_defaults(
+                        "decepticon".into(),
+                        model_config.clone(),
+                        coordinator_assignment.fallbacks.clone(),
+                    ))),
+                },
+                ops_notification.clone(),
+            )
         })?;
+        setup.routes(operator_api::routes(setup.graphs.ids()));
         Ok(())
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{KgToolKind, has_kg_slot, kg_prompt_notice, kg_tool_manifest, optional_kg};
+
+    #[test]
+    fn only_standard_kg_roles_receive_the_slot() {
+        for role in ["analyst", "contract_auditor", "ad_operator"] {
+            assert!(has_kg_slot(role), "missing KG slot for {role}");
+        }
+        for role in [
+            "decepticon",
+            "recon",
+            "soundwave",
+            "scanner",
+            "vulnresearch",
+        ] {
+            assert!(!has_kg_slot(role), "unexpected KG slot for {role}");
+        }
+    }
+
+    #[test]
+    fn admitted_backend_and_neo4j_select_both_kg_tools_for_slot_roles() {
+        for role in ["analyst", "contract_auditor", "ad_operator"] {
+            assert_eq!(
+                kg_tool_manifest(role, true, true),
+                &[KgToolKind::Record, KgToolKind::Ingest],
+                "KG tool selection for {role}",
+            );
+            assert!(kg_prompt_notice(role, true, true).is_none());
+            assert_eq!(kg_tool_manifest(role, true, false), &[KgToolKind::Record]);
+            assert!(
+                kg_prompt_notice(role, true, false)
+                    .unwrap()
+                    .contains("kg_ingest is unavailable"),
+            );
+            assert!(kg_tool_manifest(role, false, true).is_empty());
+            assert!(
+                kg_prompt_notice(role, false, true)
+                    .unwrap()
+                    .contains("kg_record, and kg_ingest are unavailable"),
+            );
+        }
+        for role in [
+            "decepticon",
+            "recon",
+            "scanner",
+            "vulnresearch",
+            "soundwave",
+        ] {
+            assert!(kg_tool_manifest(role, true, true).is_empty());
+            assert!(kg_prompt_notice(role, true, true).is_none());
+        }
+    }
+
+    #[test]
+    fn unavailable_neo4j_omits_kg_tools_and_context_for_slot_roles() {
+        let kg = optional_kg::<()>(Err("missing required DECEPTICON_NEO4J_USER".into()));
+        assert!(kg.is_none());
+        for role in ["analyst", "contract_auditor", "ad_operator"] {
+            assert!(kg_tool_manifest(role, kg.is_some(), true).is_empty());
+            assert!(
+                kg_prompt_notice(role, kg.is_some(), true)
+                    .unwrap()
+                    .contains("Neo4j is unavailable")
+            );
+        }
+    }
 }

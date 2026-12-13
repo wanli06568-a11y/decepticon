@@ -11,8 +11,8 @@ use quantum_agent_harness::middleware::PatchToolCallsMiddleware;
 use quantum_agent_harness::prelude::*;
 
 use crate::{
-    engagement, event_log, filesystem, hitl, prompt_injection_shield, skills, slots, step_budget,
-    subagent_transcript, time_window, untrusted_output, workflow,
+    engagement, event_log, filesystem, hitl, prompt_injection_shield, search, skills, slots,
+    step_budget, subagent_transcript, time_window, untrusted_output, workflow,
 };
 
 pub struct AgentBuild {
@@ -24,6 +24,7 @@ pub struct AgentBuild {
     pub tools: Vec<ToolRef>,
     pub model_info: ModelInfo,
     pub step_budget: Option<usize>,
+    pub budget: Option<MiddlewareRef>,
     pub sandbox_notification: Option<MiddlewareRef>,
     pub model_override: Option<MiddlewareRef>,
     pub run_controls: Option<MiddlewareRef>,
@@ -31,13 +32,40 @@ pub struct AgentBuild {
 
 pub fn build_agent(options: AgentBuild) -> Result<Graph, Fail> {
     let name = options.role.clone();
-    build_agent_named(options, name, true, None)
+    build_agent_named(options, name, true, None, None, None)
+}
+
+pub fn build_agent_with_kg(
+    options: AgentBuild,
+    kg_context: Option<MiddlewareRef>,
+) -> Result<Graph, Fail> {
+    let name = options.role.clone();
+    build_agent_named(options, name, true, None, kg_context, None)
+}
+
+/// Attach the launcher's workload notifications only to the coordinator.
+pub fn build_agent_with_ops(
+    options: AgentBuild,
+    notification: Option<MiddlewareRef>,
+) -> Result<Graph, Fail> {
+    let name = options.role.clone();
+    build_agent_named(options, name, true, None, None, notification)
 }
 
 /// Build a specialist for delegation, with its invocation transcript in graph state.
 pub fn build_delegated_agent(options: AgentBuild, name: &str) -> Result<Graph, Fail> {
+    build_delegated_agent_with_kg(options, name, None)
+}
+
+pub fn build_delegated_agent_with_kg(
+    options: AgentBuild,
+    name: &str,
+    kg_context: Option<MiddlewareRef>,
+) -> Result<Graph, Fail> {
     let role = options.role.clone();
-    let mut graph = build_agent_named(options, role, true, Some(name.to_owned()))?;
+    let mut graph =
+        build_agent_named(options, role, true, Some(name.to_owned()), kg_context, None)?;
+
     // The parent checkpoint already has prior transcript entries. A child must
     // return only events from this invocation or the parent append reducer
     // would copy the old entries a second time.
@@ -56,7 +84,7 @@ pub fn build_autohunt_agent(options: AgentBuild) -> Result<Graph, Fail> {
             "Autohunt requires the Soundwave planning role".into(),
         ));
     }
-    build_agent_named(options, "autohunt".into(), false, None)
+    build_agent_named(options, "autohunt".into(), false, None, None, None)
 }
 
 fn build_agent_named(
@@ -64,6 +92,8 @@ fn build_agent_named(
     name: String,
     planning_workflow: bool,
     delegated_name: Option<String>,
+    kg_context: Option<MiddlewareRef>,
+    opscontrol_notification: Option<MiddlewareRef>,
 ) -> Result<Graph, Fail> {
     let AgentBuild {
         model,
@@ -74,6 +104,7 @@ fn build_agent_named(
         mut tools,
         model_info,
         step_budget,
+        budget,
         sandbox_notification,
         model_override,
         run_controls,
@@ -114,6 +145,10 @@ fn build_agent_named(
                 .map_err(|error| Fail::Py("ValueError", error))?,
         ));
     }
+    if role == "decepticon" {
+        tools.push(search::runtime::inspect_artifacts_tool());
+        middleware.push(Arc::new(search::runtime::SearchCheckpointMiddleware));
+    }
     let mut subagents = Some(subagents);
     for slot in role_slots {
         match slot.as_str() {
@@ -141,6 +176,16 @@ fn build_agent_named(
             "sandbox-notification" => {
                 if let Some(notification) = &sandbox_notification {
                     middleware.push(notification.clone());
+                }
+            }
+            "opscontrol-notification" => {
+                if let Some(notification) = &opscontrol_notification {
+                    middleware.push(notification.clone());
+                }
+            }
+            "budget" => {
+                if let Some(budget) = &budget {
+                    middleware.push(budget.clone());
                 }
             }
             "model-override" => {
@@ -198,6 +243,11 @@ fn build_agent_named(
             }
             "event-log" => {
                 middleware.push(Arc::new(event_log::EventLogMiddleware::new(role.clone())))
+            }
+            "kg" => {
+                if let Some(context) = &kg_context {
+                    middleware.push(context.clone());
+                }
             }
             "summarization" => middleware.push(Arc::new(
                 crate::run_controls::summarization::RunSummarizationMiddleware::new(
