@@ -11,12 +11,17 @@ pub mod engagement_backend;
 pub mod event_log;
 pub mod evidence;
 pub mod evidence_chain;
+pub mod execution_graph;
 pub mod filesystem;
 pub mod hitl;
 pub mod injection_detector;
 pub mod kg_context;
+#[cfg(any(target_os = "linux", windows))]
+pub mod local_attach;
+pub mod model_inventory;
 pub mod model_output;
 pub mod model_override;
+pub mod model_route;
 pub mod operator_api;
 pub mod opplan;
 #[cfg(unix)]
@@ -41,6 +46,7 @@ pub mod time_window;
 pub mod untrusted_output;
 pub mod verification;
 pub mod web;
+pub mod work_intake;
 pub mod work_service;
 pub mod work_store;
 pub mod workflow;

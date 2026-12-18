@@ -1,14 +1,14 @@
 use std::{
-    io::{BufRead, BufReader, Write},
+    io::{BufRead, BufReader, Read, Write},
     net::Ipv4Addr,
     path::Path,
-    process::Stdio,
+    process::{Child, Command, Stdio},
     sync::mpsc,
     time::Duration,
 };
 
 use decepticon_quantum_runtime::{
-    work_service::{self, FirstMessageView, IntakeTurnView, WorkView},
+    work_service::{self, FirstMessageView, IntakeTurnView, WorkDraftView, WorkView},
     work_store::WorkStore,
 };
 use reqwest::{Client, StatusCode};
@@ -32,17 +32,65 @@ async fn serve(home: &Path) -> (String, JoinHandle<()>) {
 }
 
 fn client() -> Client {
+    client_for(&SECRET)
+}
+
+fn client_for(secret: &[u8; 32]) -> Client {
     Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(10))
         .default_headers({
             let mut headers = reqwest::header::HeaderMap::new();
             headers.insert(
                 "x-decepticon-work-auth",
-                data_encoding::HEXLOWER.encode(&SECRET).parse().unwrap(),
+                data_encoding::HEXLOWER.encode(secret).parse().unwrap(),
             );
             headers
         })
         .build()
         .unwrap()
+}
+
+struct WorkServer(Child);
+
+impl Drop for WorkServer {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn start_binary(home: &Path, secret: &[u8; 32]) -> (String, WorkServer) {
+    let mut child = WorkServer(
+        Command::new(env!("CARGO_BIN_EXE_work_server"))
+            .arg("--home")
+            .arg(home)
+            .args(["--port", "0"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    child.0.stdin.take().unwrap().write_all(secret).unwrap();
+    let stdout = child.0.stdout.take().unwrap();
+    let (sender, receiver) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut line = String::new();
+        let result = BufReader::new(stdout.take(33))
+            .read_line(&mut line)
+            .map(|_| line);
+        let _ = sender.send(result);
+    });
+    let line = receiver
+        .recv_timeout(Duration::from_secs(10))
+        .expect("bounded port announcement")
+        .unwrap();
+    assert!(line.len() <= 32 && line.ends_with('\n'));
+    let port = serde_json::from_str::<serde_json::Value>(&line).unwrap()["port"]
+        .as_u64()
+        .unwrap();
+    assert!((1..=65535).contains(&port));
+    (format!("http://127.0.0.1:{port}/v1/works"), child)
 }
 
 #[tokio::test]
@@ -295,6 +343,28 @@ async fn localhost_protocol_persists_first_turn_and_recovers_independent_works()
     server.abort();
 }
 
+#[cfg(any(target_os = "linux", windows))]
+#[test]
+fn binary_reports_attach_endpoint_without_opening_the_work_store() {
+    let home = tempfile::tempdir().unwrap();
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_work_server"))
+        .args(["--attach-endpoint", "--home", home.path().to_str().unwrap()])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let reported: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    #[cfg(target_os = "linux")]
+    let expected = decepticon_quantum_runtime::local_attach::linux_endpoint(home.path())
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    #[cfg(windows)]
+    let expected = decepticon_quantum_runtime::local_attach::windows_endpoint(home.path()).unwrap();
+    assert_eq!(reported["endpoint"], expected);
+    assert!(!home.path().join("state").exists());
+}
+
 #[tokio::test]
 async fn binary_starts_after_exact_stdin_secret_and_accepts_escaped_message() {
     let home = tempfile::tempdir().unwrap();
@@ -381,4 +451,571 @@ async fn binary_starts_after_exact_stdin_secret_and_accepts_escaped_message() {
         .unwrap();
     invalid.stdin.take().unwrap().write_all(&[7; 31]).unwrap();
     assert!(!invalid.wait().unwrap().success());
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn local_socket_reuses_work_routes_without_bearer_token() {
+    let home = tempfile::tempdir().unwrap();
+    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_work_server"))
+        .args(["--home", home.path().to_str().unwrap(), "--port", "0"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(&SECRET).unwrap();
+    let mut line = String::new();
+    BufReader::new(child.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    assert!(line.contains("port"));
+    let socket = decepticon_quantum_runtime::local_attach::linux_endpoint(home.path()).unwrap();
+    let client = reqwest::Client::builder()
+        .unix_socket(socket.as_path())
+        .build()
+        .unwrap();
+    let base = "http://localhost/v1/works";
+    let first = client
+        .post(base)
+        .json(&json!({"request_id":"socket-first", "first_message":"Assess example.org"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(first.status(), StatusCode::OK);
+    let work: serde_json::Value = first.json().await.unwrap();
+    let listed: serde_json::Value = client.get(base).send().await.unwrap().json().await.unwrap();
+    assert_eq!(listed[0]["id"], work["id"]);
+    let second = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "local_socket_external_client_helper"])
+        .env("DECEPTICON_TEST_WORK_SOCKET", &socket)
+        .env("DECEPTICON_TEST_WORK_ID", work["id"].as_str().unwrap())
+        .output()
+        .unwrap();
+    assert!(
+        second.status.success(),
+        "{}",
+        String::from_utf8_lossy(&second.stderr)
+    );
+    assert!(String::from_utf8_lossy(&second.stdout).contains("1 passed"));
+    child.kill().unwrap();
+    child.wait().unwrap();
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn local_socket_external_client_helper() {
+    let Ok(socket) = std::env::var("DECEPTICON_TEST_WORK_SOCKET") else {
+        return;
+    };
+    let id = std::env::var("DECEPTICON_TEST_WORK_ID").unwrap();
+    let client = reqwest::Client::builder()
+        .unix_socket(socket)
+        .build()
+        .unwrap();
+    let reopened: serde_json::Value = client
+        .get(format!("http://localhost/v1/works/{id}"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(reopened["id"], id);
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn long_home_keeps_legacy_http_and_short_attach_path() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("a".repeat(70)).join("b".repeat(70));
+    std::fs::create_dir_all(&home).unwrap();
+    assert!(home.as_os_str().len() > 108);
+    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_work_server"))
+        .args(["--home", home.to_str().unwrap(), "--port", "0"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(&SECRET).unwrap();
+    let mut line = String::new();
+    BufReader::new(child.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    let port = serde_json::from_str::<serde_json::Value>(&line).unwrap()["port"]
+        .as_u64()
+        .unwrap();
+    let http = client()
+        .get(format!("http://127.0.0.1:{port}/v1/works"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(http.status(), StatusCode::OK);
+    let socket = decepticon_quantum_runtime::local_attach::linux_endpoint(&home).unwrap();
+    assert!(socket.as_os_str().len() < 108);
+    let attached = reqwest::Client::builder()
+        .unix_socket(socket.as_path())
+        .build()
+        .unwrap()
+        .get("http://localhost/v1/works")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(attached.status(), StatusCode::OK);
+    child.kill().unwrap();
+    child.wait().unwrap();
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn occupied_attach_socket_does_not_block_authenticated_http() {
+    use std::io::Read as _;
+
+    let home = tempfile::tempdir().unwrap();
+    let socket = decepticon_quantum_runtime::local_attach::linux_endpoint(home.path()).unwrap();
+    let other = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_work_server"))
+        .args(["--home", home.path().to_str().unwrap(), "--port", "0"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(&SECRET).unwrap();
+    let mut line = String::new();
+    BufReader::new(child.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    let port = serde_json::from_str::<serde_json::Value>(&line).unwrap()["port"]
+        .as_u64()
+        .unwrap();
+    let response = client()
+        .get(format!("http://127.0.0.1:{port}/v1/works"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    child.kill().unwrap();
+    child.wait().unwrap();
+    let mut stderr = String::new();
+    child
+        .stderr
+        .take()
+        .unwrap()
+        .read_to_string(&mut stderr)
+        .unwrap();
+    assert!(stderr.contains("local Work attach unavailable"));
+    drop(other);
+    std::fs::remove_file(socket).unwrap();
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn local_named_pipe_reuses_work_routes_without_bearer_token() {
+    let home = tempfile::tempdir().unwrap();
+    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_work_server"))
+        .args(["--home", home.path().to_str().unwrap(), "--port", "0"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(&SECRET).unwrap();
+    let mut line = String::new();
+    BufReader::new(child.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    assert!(line.contains("port"));
+    let pipe = decepticon_quantum_runtime::local_attach::windows_endpoint(home.path()).unwrap();
+    let client = reqwest::Client::builder()
+        .windows_named_pipe(pipe)
+        .build()
+        .unwrap();
+    let created: serde_json::Value = client
+        .post("http://localhost/v1/works")
+        .json(&json!({"request_id":"pipe-first", "first_message":"Assess example.org"}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let listed: serde_json::Value = client
+        .get("http://localhost/v1/works")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(listed[0]["id"], created["id"]);
+    let rival = WorkStore::open(home.path()).await.unwrap();
+    assert!(matches!(
+        rival.acquire_server_lease(),
+        Err(decepticon_quantum_runtime::work_store::WorkStoreError::ServerAlreadyRunning)
+    ));
+    child.kill().unwrap();
+    child.wait().unwrap();
+}
+
+#[tokio::test]
+async fn binary_reopens_independent_work_drafts_without_sending_them() {
+    let home = tempfile::tempdir().unwrap();
+    let (url, server) = start_binary(home.path(), &SECRET);
+    let owner = client();
+    let mut saved = Vec::new();
+    for (number, label, content) in [
+        (
+            1,
+            "First local fixture",
+            "  Draft A\nMixed-case  ".to_owned(),
+        ),
+        (2, "Second local fixture", "é".repeat(524_288)),
+    ] {
+        let work: WorkView = owner
+            .post(&url)
+            .json(&json!({"request_id": format!("create-{number}"), "first_message": label}))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let draft = WorkDraftView {
+            work_id: work.id.clone(),
+            content,
+            request_id: Some(format!("send-{number}")),
+            revision: 0,
+        };
+        let written: WorkDraftView = owner
+            .put(format!("{url}/{}/draft", work.id))
+            .json(&draft)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(
+            written,
+            WorkDraftView {
+                revision: 1,
+                ..draft
+            }
+        );
+        saved.push((work, written));
+    }
+
+    let (first, first_draft) = &saved[0];
+    let (second, _) = &saved[1];
+    let first_url = format!("{url}/{}/draft", first.id);
+    let second_url = format!("{url}/{}/draft", second.id);
+    let untrusted = client_for(&[0; 32]);
+    assert_eq!(
+        untrusted.get(&first_url).send().await.unwrap().status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        untrusted
+            .put(&first_url)
+            .json(&json!({"work_id": first.id, "content": "Not the owner", "revision": 1}))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        owner
+            .put(&second_url)
+            .json(first_draft)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
+    let mut oversized = "é".repeat(524_288);
+    oversized.push('x');
+    let invalid_inputs = [
+        json!({"work_id": first.id, "content": oversized, "revision": 1}),
+        json!({"work_id": first.id, "content": "draft", "revision": 1, "request_id": "x".repeat(129)}),
+        json!({"work_id": first.id, "content": " \n\t", "revision": 1, "request_id": "blank-send"}),
+        json!({"work_id": first.id, "content": "draft", "revision": -1}),
+    ];
+    for body in invalid_inputs {
+        assert_eq!(
+            owner
+                .put(&first_url)
+                .json(&body)
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::BAD_REQUEST
+        );
+    }
+
+    let missing = "work-00000000-0000-0000-0000-000000000000";
+    let missing_url = format!("{url}/{missing}/draft");
+    assert_eq!(
+        owner.get(&missing_url).send().await.unwrap().status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        owner
+            .put(&missing_url)
+            .json(&json!({"work_id": missing, "content": "No such work", "revision": 0}))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+
+    drop(server);
+    let restart_secret = [0x7b; 32];
+    let (url, _server) = start_binary(home.path(), &restart_secret);
+    assert_eq!(
+        owner
+            .get(format!("{url}/{}/draft", first.id))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let owner = client_for(&restart_secret);
+    let reopened: Vec<WorkView> = owner
+        .get(&url)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(reopened.len(), saved.len());
+
+    for (work, draft) in &saved {
+        assert!(reopened.contains(work));
+        let recovered: WorkDraftView = owner
+            .get(format!("{url}/{}/draft", work.id))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(&recovered, draft);
+        let timeline = format!("{url}/{}/intake-turns", work.id);
+        let page: Vec<IntakeTurnView> = owner
+            .get(&timeline)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(page[0].user_content, work.title);
+        let rest: Vec<IntakeTurnView> = owner
+            .get(timeline)
+            .query(&[("after_sequence", page[0].sequence)])
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(rest.is_empty());
+    }
+
+    let first_url = format!("{url}/{}/draft", first.id);
+    let other_client = client_for(&restart_secret);
+    let stale: WorkDraftView = other_client
+        .get(&first_url)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(&stale, first_draft);
+
+    let newer = WorkDraftView {
+        work_id: first.id.clone(),
+        content: "A newer unsent draft".into(),
+        request_id: None,
+        revision: first_draft.revision,
+    };
+    let newer_saved: WorkDraftView = owner
+        .put(&first_url)
+        .json(&newer)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        newer_saved,
+        WorkDraftView {
+            revision: 2,
+            ..newer
+        }
+    );
+
+    let stale_clear = WorkDraftView {
+        content: String::new(),
+        request_id: None,
+        ..stale
+    };
+    let stale_save = WorkDraftView {
+        work_id: first.id.clone(),
+        content: "Other client's unsent edit".into(),
+        request_id: Some("other-send".into()),
+        revision: stale_clear.revision,
+    };
+    for edit in [&stale_save, &stale_clear] {
+        let rejected = other_client
+            .put(&first_url)
+            .json(edit)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(rejected.status(), StatusCode::CONFLICT);
+        assert_eq!(
+            rejected.json::<serde_json::Value>().await.unwrap(),
+            json!({"code": "draft_conflict", "current_revision": newer_saved.revision})
+        );
+    }
+    let still_current: WorkDraftView = other_client
+        .get(&first_url)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(still_current, newer_saved);
+
+    let cleared = WorkDraftView {
+        revision: still_current.revision,
+        ..stale_clear
+    };
+    owner
+        .put(&first_url)
+        .json(&cleared)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let recovered: WorkDraftView = owner
+        .get(&first_url)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        recovered,
+        WorkDraftView {
+            revision: 3,
+            ..cleared
+        }
+    );
+    let untouched: WorkDraftView = owner
+        .get(format!("{url}/{}/draft", second.id))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(untouched, saved[1].1);
+}
+
+#[tokio::test]
+async fn binary_restart_marks_claimed_intake_uncertain_without_replaying() {
+    let home = tempfile::tempdir().unwrap();
+    let store = WorkStore::open(home.path()).await.unwrap();
+    let work = store
+        .create_from_first_message("first", "Assess example.com")
+        .await
+        .unwrap();
+    store.provision(&work.id).await.unwrap();
+    let claimed = store
+        .claim_intake_turn(&work.id, "test-model")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(claimed.state, "running");
+    drop(store);
+
+    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_work_server"))
+        .args(["--home", home.path().to_str().unwrap(), "--port", "0"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(&SECRET).unwrap();
+    let stdout = child.stdout.take().unwrap();
+    let (sender, receiver) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut line = String::new();
+        sender
+            .send(BufReader::new(stdout).read_line(&mut line).map(|_| line))
+            .unwrap();
+    });
+    let line = receiver
+        .recv_timeout(Duration::from_secs(10))
+        .unwrap()
+        .unwrap();
+    let port = serde_json::from_str::<serde_json::Value>(&line).unwrap()["port"]
+        .as_u64()
+        .unwrap();
+    let url = format!(
+        "http://127.0.0.1:{port}/v1/works/{}/intake-turns",
+        work.id.as_str()
+    );
+    let turns: Vec<serde_json::Value> = client()
+        .get(url)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(turns.len(), 1);
+    assert_eq!(turns[0]["state"], "uncertain");
+    assert_eq!(turns[0]["assistant_content"], serde_json::Value::Null);
+    child.kill().unwrap();
+    child.wait().unwrap();
 }

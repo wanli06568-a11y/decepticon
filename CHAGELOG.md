@@ -14,6 +14,44 @@ section and add a comparison link.
 
 ## [Unreleased]
 
+- feat\(work\): run tool-free Intake through native local attach ([PR #1641](https://github.com/BitterSecurity/Decepticon/pull/1641)).
+- fix\(quantum\): share validated model route selection ([PR #1643](https://github.com/BitterSecurity/Decepticon/pull/1643)).
+- refactor\(quantum\): share graph construction on current main ([PR #1638](https://github.com/BitterSecurity/Decepticon/pull/1638)).
+- feat\(desktop\): add native Windows caption to lake shell ([PR #1637](https://github.com/BitterSecurity/Decepticon/pull/1637)).
+- feat\(desktop\): adapt SaaS lake shell to native Work ([PR #1635](https://github.com/BitterSecurity/Decepticon/pull/1635)).
+- feat\(work\): persist independent composer drafts on current main ([PR #1633](https://github.com/BitterSecurity/Decepticon/pull/1633)).
+- fix\(havoc\): qualify private non-root teamserver startup ([PR #1630](https://github.com/BitterSecurity/Decepticon/pull/1630)).
+- feat\(desktop\): add native Work shell with protected service attach ([PR #1629](https://github.com/BitterSecurity/Decepticon/pull/1629)).
+- feat\(work\): add protected local attach on current main ([PR #1627](https://github.com/BitterSecurity/Decepticon/pull/1627)).
+- fix\(havoc\): pin archived source and smoke packaged CLI ([PR #1623](https://github.com/BitterSecurity/Decepticon/pull/1623)).
+- fix\(runtime\): pin installs and verify live Blue startup ([PR #1620](https://github.com/BitterSecurity/Decepticon/pull/1620)).
+- docs\(desktop\): define native workspace screen composition ([PR #1618](https://github.com/BitterSecurity/Decepticon/pull/1618)).
+- fix\(quantum\): resolve models from authenticated LiteLLM routes ([PR #1616](https://github.com/BitterSecurity/Decepticon/pull/1616)).
+- fix\(litellm\): advertise configured runtime routes only ([PR #1614](https://github.com/BitterSecurity/Decepticon/pull/1614)).
+- fix\(config\): reject placeholder provider settings across runtimes ([PR #1494](https://github.com/BitterSecurity/Decepticon/pull/1494)).
+- test\(mcp\): assert structured status content before reading findings ([PR #1612](https://github.com/BitterSecurity/Decepticon/pull/1612)).
+- fix\(step-budget\): preserve final answers before graph recursion cap ([PR #1516](https://github.com/BitterSecurity/Decepticon/pull/1516)).
+- fix\(work\): serialize SQLite WAL initialization ([PR #1523](https://github.com/BitterSecurity/Decepticon/pull/1523)).
+- fix\(work\): keep Windows WorkStore paths owned by current user ([PR #1610](https://github.com/BitterSecurity/Decepticon/pull/1610)).
+- ci\(work-store\): verify an exact commit on native Windows ([PR #1605](https://github.com/BitterSecurity/Decepticon/pull/1605)).
+- Compare one saved conversation across local upgrades in the Rust checkpoint audit ([PR #1444](https://github.com/BitterSecurity/Decepticon/pull/1444)).
+- docs\(storage\): record superseded Blue review retirement ([PR #1602](https://github.com/BitterSecurity/Decepticon/pull/1602)).
+- docs\(storage\): record further worktree retirements ([PR #1599](https://github.com/BitterSecurity/Decepticon/pull/1599)).
+- docs\(storage\): record measured cleanup and worktree retirement ([PR #1597](https://github.com/BitterSecurity/Decepticon/pull/1597)).
+- docs\(prs\): refresh open disposition queue ([PR #1594](https://github.com/BitterSecurity/Decepticon/pull/1594)).
+- chore\(maintenance\): report blocked reviews and release evidence daily ([PR #1588](https://github.com/BitterSecurity/Decepticon/pull/1588)).
+- fix\(release\): guard stable image promotion with reviewed incident holds ([PR #1586](https://github.com/BitterSecurity/Decepticon/pull/1586)).
+- chore\(changelog\): prepare one daily review batch and detect qualification drift ([PR #1587](https://github.com/BitterSecurity/Decepticon/pull/1587)).
+- feat\(blue\): add a local incident inbox and bookmarks ([PR #1581](https://github.com/BitterSecurity/Decepticon/pull/1581)).
+- chore\(community\): collect sanitized bug reports and flag triage and vouch requirements ([PR #1584](https://github.com/BitterSecurity/Decepticon/pull/1584)).
+- docs\(prs\): refresh open disposition queue ([PR #1583](https://github.com/BitterSecurity/Decepticon/pull/1583)).
+- feat\(evidence\): export reviewed offline evidence packs ([PR #1579](https://github.com/BitterSecurity/Decepticon/pull/1579)).
+- feat\(backup\): inspect and report workspace-only recovery ([PR #1578](https://github.com/BitterSecurity/Decepticon/pull/1578)).
+- feat\(doctor\): preview shareable support diagnostics ([PR #1577](https://github.com/BitterSecurity/Decepticon/pull/1577)).
+- fix\(release\): require approval of built OSS artifacts ([PR #1573](https://github.com/BitterSecurity/Decepticon/pull/1573)).
+- docs\(work\): define one cross-client Work owner ([PR #1574](https://github.com/BitterSecurity/Decepticon/pull/1574)).
+- docs: distinguish installed releases from source previews ([PR #1572](https://github.com/BitterSecurity/Decepticon/pull/1572)).
+- docs\(oss\): refresh open PR disposition queue ([PR #1568](https://github.com/BitterSecurity/Decepticon/pull/1568)).
 - fix\(session\): bind thread scope at creation ([PR #1564](https://github.com/BitterSecurity/Decepticon/pull/1564)).
 - docs\(work\): define OpenShell sandbox storage contract ([PR #1562](https://github.com/BitterSecurity/Decepticon/pull/1562)).
 - docs: refresh open PR disposition queue ([PR #1560](https://github.com/BitterSecurity/Decepticon/pull/1560)).
