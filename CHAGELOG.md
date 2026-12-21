@@ -14,6 +14,15 @@ section and add a comparison link.
 
 ## [Unreleased]
 
+- feat\(runtime\): add durable RoE v5 approval ledger ([PR #1710](https://github.com/BitterSecurity/Decepticon/pull/1710)).
+- docs: clarify Windows download warnings and safe inspection ([PR #1708](https://github.com/BitterSecurity/Decepticon/pull/1708)).
+- feat\(quantum\): activate admitted vulnresearch graphs ([PR #1706](https://github.com/BitterSecurity/Decepticon/pull/1706)).
+- test\(benchmark\): establish whole-product Stage 0 baseline ([PR #1704](https://github.com/BitterSecurity/Decepticon/pull/1704)).
+- fix\(cli\): keep restored question closed after resume ([PR #1702](https://github.com/BitterSecurity/Decepticon/pull/1702)).
+- fix\(opplan\): bind admitted OpenShell runs ([PR #1700](https://github.com/BitterSecurity/Decepticon/pull/1700)).
+- feat\(backup\): add Rust offline inspect parity ([PR #1698](https://github.com/BitterSecurity/Decepticon/pull/1698)).
+- docs\(desktop\): restore Manul as base visual reference ([PR #1696](https://github.com/BitterSecurity/Decepticon/pull/1696)).
+- docs\(desktop\): make SaaS workspace the visual target ([PR #1694](https://github.com/BitterSecurity/Decepticon/pull/1694)).
 - test\(backup\): verify all four V1 restore combinations ([PR #1690](https://github.com/BitterSecurity/Decepticon/pull/1690)).
 - feat\(quantum\): record artifact mutations in the coordinator checkpoint ([PR #1676](https://github.com/BitterSecurity/Decepticon/pull/1676)).
 - fix\(launcher\): reject authorization claims without enforced scope ([PR #1686](https://github.com/BitterSecurity/Decepticon/pull/1686)).
