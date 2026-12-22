@@ -14,6 +14,14 @@ section and add a comparison link.
 
 ## [Unreleased]
 
+- feat\(runtime\): own durable Quantum saver checkpoints ([PR #1736](https://github.com/BitterSecurity/Decepticon/pull/1736)).
+- feat\(runtime\): own exact Quantum runs durably ([PR #1727](https://github.com/BitterSecurity/Decepticon/pull/1727)).
+- feat\(runtime\): attach exact Work bindings to guarded daemons ([PR #1725](https://github.com/BitterSecurity/Decepticon/pull/1725)).
+- fix\(telemetry\): preserve event schema version in PostHog ([PR #1723](https://github.com/BitterSecurity/Decepticon/pull/1723)).
+- feat\(runtime\): expose durable OpenShell admission ([PR #1720](https://github.com/BitterSecurity/Decepticon/pull/1720)).
+- feat\(runtime\): reconcile execution intents with OpenShell ([PR #1718](https://github.com/BitterSecurity/Decepticon/pull/1718)).
+- feat\(runtime\): expose execution intent HTTP contract ([PR #1715](https://github.com/BitterSecurity/Decepticon/pull/1715)).
+- feat\(runtime\): persist execution intent before sandbox admission ([PR #1713](https://github.com/BitterSecurity/Decepticon/pull/1713)).
 - feat\(runtime\): add durable RoE v5 approval ledger ([PR #1710](https://github.com/BitterSecurity/Decepticon/pull/1710)).
 - docs: clarify Windows download warnings and safe inspection ([PR #1708](https://github.com/BitterSecurity/Decepticon/pull/1708)).
 - feat\(quantum\): activate admitted vulnresearch graphs ([PR #1706](https://github.com/BitterSecurity/Decepticon/pull/1706)).
