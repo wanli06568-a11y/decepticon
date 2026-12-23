@@ -346,7 +346,7 @@ func runOnboard(cmd *cobra.Command, args []string) error {
 						huh.NewOption("Anthropic API Key — sk-ant-...", methodAnthropicAPI),
 						huh.NewOption("ChatGPT OAuth     — ChatGPT Pro/Plus/Team subscription via `codex login` (auth/gpt-*)", methodOpenAIOAuth),
 						huh.NewOption("OpenAI API Key    — sk-...", methodOpenAIAPI),
-						huh.NewOption("Google API Key    — AIza... (Gemini)", methodGoogleAPI),
+						huh.NewOption("Google API Key    — AIza... or AQ... (Gemini)", methodGoogleAPI),
 						huh.NewOption("MiniMax API Key   — eyJ...", methodMiniMaxAPI),
 						huh.NewOption("DeepSeek API Key  — sk-...", methodDeepSeekAPI),
 						huh.NewOption("xAI API Key       — xai-... (Grok)", methodXAIAPI),
@@ -445,10 +445,10 @@ func runOnboard(cmd *cobra.Command, args []string) error {
 			huh.NewGroup(
 				huh.NewInput().
 					Title("Google (Gemini) API Key").
-					Placeholder("AIza...").
+					Placeholder("AIza... or AQ....").
 					EchoMode(huh.EchoModePassword).
 					Value(&geminiKey).
-					Validate(nonPlaceholder("GEMINI_API_KEY", "paste a real Google AI Studio API key (AIza...)")),
+					Validate(nonPlaceholder("GEMINI_API_KEY", "paste a real Google AI Studio API key (AIza... or AQ....)")),
 			).Title("2 / 5  ·  Google API").
 				WithHideFunc(func() bool { return !contains(methods, methodGoogleAPI) }),
 
@@ -1075,6 +1075,10 @@ func runOnboard(cmd *cobra.Command, args []string) error {
 			"LITELLM_SALT_KEY":            installationSecrets.LiteLLMSaltKey,
 			"POSTGRES_PASSWORD":           installationSecrets.PostgresPassword,
 			"NEO4J_PASSWORD":              installationSecrets.Neo4jPassword,
+			"BHCE_POSTGRES_PASSWORD":      installationSecrets.BhcePostgresPassword,
+			"BHCE_NEO4J_PASSWORD":         installationSecrets.BhceNeo4jPassword,
+			"BHCE_DEFAULT_ADMIN_PASSWORD": installationSecrets.BhceDefaultAdminPassword,
+			"BHCE_JWT_SIGNING_KEY":        installationSecrets.BhceJWTSigningKey,
 		}
 
 		if anthropicKey != "" {
@@ -1333,6 +1337,18 @@ func onboardingInstallationSecrets(existing map[string]string) (config.Installat
 	}
 	if value := strings.TrimSpace(existing["NEO4J_PASSWORD"]); value != "" {
 		secrets.Neo4jPassword = value
+	}
+	if value := strings.TrimSpace(existing["BHCE_POSTGRES_PASSWORD"]); value != "" {
+		secrets.BhcePostgresPassword = value
+	}
+	if value := strings.TrimSpace(existing["BHCE_NEO4J_PASSWORD"]); value != "" {
+		secrets.BhceNeo4jPassword = value
+	}
+	if value := strings.TrimSpace(existing["BHCE_DEFAULT_ADMIN_PASSWORD"]); value != "" {
+		secrets.BhceDefaultAdminPassword = value
+	}
+	if value := strings.TrimSpace(existing["BHCE_JWT_SIGNING_KEY"]); value != "" {
+		secrets.BhceJWTSigningKey = value
 	}
 	return secrets, nil
 }
