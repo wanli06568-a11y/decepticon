@@ -830,6 +830,8 @@ The wizard walks through 6 screens:
 | 5 | Profile | `eco` (balanced), `max` (performance), `test` (dev), `custom` (any model) |
 | 6 | Observability | Optional LangSmith tracing |
 
+The wizard asks about [basic telemetry](../TELEMETRY.md) separately from LangSmith. Fresh installs preselect sharing. Your objectives, commands, and observations may still contain sensitive text after masking. Select **No** to decline sharing.
+
 Configuration saves to `~/.decepticon/.env`. Re-run anytime with `decepticon onboard --reset`.
 
 ### Step 3: Launch the Platform
@@ -930,9 +932,35 @@ decepticon logs neo4j
 # Stop services (preserves data)
 decepticon stop
 
-# Full reset (removes all data)
+# Remove Compose volumes for this project. Host files stay.
 cd ~/.decepticon && docker compose down -v
 ```
+
+`docker compose down -v` stops the stack and deletes named volumes that
+carry this Compose project's label. That includes the default volumes
+`langgraph_data`, `postgres_data`, `neo4j_data`, and `neo4j_logs`, plus
+optional volumes created under the same project, such as `sliver_data`,
+`bhce_neo4j_data`, `bhce_neo4j_logs`, `havoc-data`, and `havoc-profiles`.
+Host files under `~/.decepticon`, including `.env`, `workspace/`, and
+`telemetry/`, stay in place. Data already sent to model providers, or to
+telemetry when it was enabled, is not retracted. See
+[TELEMETRY.md](../TELEMETRY.md).
+
+Quantum preview stores live checkpoints in database `decepticon_quantum`
+on the shared `postgres` service. Older preview stacks created a separate
+Docker volume. Compose no longer declares that volume, so `down -v` does
+not delete it. The leftover volume name is usually
+`decepticon_quantum_postgres_data`. A custom Compose project name prefixes
+`quantum_postgres_data` with that project name. List volumes with
+`docker volume ls`. Inspect the leftover volume with
+`docker volume inspect decepticon_quantum_postgres_data`. To read rows,
+start a one-shot `postgres:17-alpine` container with that volume mounted
+at `/var/lib/postgresql/data`. Do not publish a host port if `5432` is
+already taken. Then connect with `psql` to database `decepticon_quantum`.
+Do not attach the leftover data directory to the shared `postgres`
+container. New preview sessions write to `decepticon_quantum` on the
+shared instance. Old preview sessions stay in the leftover volume.
+Decepticon does not import those leftover rows.
 
 ### Quick Reference — Common Workflows
 
@@ -1146,7 +1174,7 @@ decepticon kg-health
 
 ```bash
 decepticon stop
-cd ~/.decepticon && docker compose down -v   # Remove all volumes
+cd ~/.decepticon && docker compose down -v   # Remove this project's Compose volumes; host files stay
 decepticon onboard --reset                    # Re-run setup
 decepticon                                    # Fresh start
 ```

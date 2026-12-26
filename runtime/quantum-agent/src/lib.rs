@@ -2,10 +2,12 @@
 
 pub mod agent;
 pub mod artifact;
+pub mod assistant_limits;
 pub mod attack_lookup;
 pub mod bash;
 pub mod browser;
 pub mod budget;
+pub mod dc_v1;
 pub mod engagement;
 pub mod engagement_backend;
 pub mod event_log;
@@ -16,6 +18,7 @@ pub mod filesystem;
 pub mod hitl;
 pub mod injection_detector;
 pub mod kg_context;
+pub(crate) mod llm_timeout;
 #[cfg(any(target_os = "linux", windows))]
 pub mod local_attach;
 pub mod model_inventory;
@@ -28,6 +31,7 @@ pub mod opplan;
 pub mod opscontrol;
 pub mod planning;
 pub mod prompt_injection_shield;
+pub(crate) mod proxy_key;
 pub mod quantum_invocation;
 pub mod references;
 pub mod reporting;
@@ -46,6 +50,7 @@ pub mod slots;
 pub mod step_budget;
 pub mod subagent_transcript;
 pub mod time_window;
+pub(crate) mod tool_call_ids;
 pub mod untrusted_output;
 pub mod verification;
 pub mod web;

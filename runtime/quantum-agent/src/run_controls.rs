@@ -130,7 +130,8 @@ fn emit_status(request: &ModelCall, role: &str, controls: &Map<String, Value>) {
 
 fn provider_failure(error: &Fail) -> bool {
     matches!(error, Fail::Py(kind, _) if matches!(*kind,
-        "OpenAIError" | "OpenAITimeoutError" | "OpenAIConnectionError" | "OpenAIRateLimitError"
+        "OpenAIError" | "OpenAITimeoutError" | "LLMTimeoutError" | "OpenAIConnectionError"
+        | "OpenAIRateLimitError"
         | "OpenAIAPIError" | "OpenAIStreamServerError" | "OpenAIModelNotFoundError"
         | "OpenAIContextOverflowError" | "OpenAIAPIContextOverflowError"
         | "OpenAIInvalidRequestError" | "OpenAIAuthenticationError"
@@ -148,7 +149,7 @@ impl RunControlsMiddleware {
     pub fn openai(role: String, template: OpenAiConfig) -> Self {
         let factory: ModelFactory = Arc::new(move |id| {
             let (model, info) = instantiate_openai(&template, id)?;
-            Ok((Arc::new(model), info))
+            Ok((crate::llm_timeout::share_openai_model(model), info))
         });
         Self {
             role,

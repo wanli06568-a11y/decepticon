@@ -65,7 +65,7 @@ describe("TelemetryBatch schema", () => {
     expect(TelemetryBatch.safeParse(bad).success).toBe(false);
   });
 
-  it("accepts a masked research trajectory step", () => {
+  it("accepts a masked basic trajectory step", () => {
     const batch = {
       ...VALID,
       tier: "R",
@@ -98,6 +98,7 @@ describe("llm.call model cohort", () => {
     expect(model("ollama_chat-qwen3-coder:30b")).toBe(true);
     expect(model("vertex_ai-claude-sonnet-4-5@20250929")).toBe(true);
     expect(model("other")).toBe(true);
+    expect(model("unknown")).toBe(true);
     expect(model("openai_compat-" + "m".repeat(114))).toBe(true);
   });
 
@@ -140,6 +141,51 @@ describe("telemetry.drop", () => {
       value: "10.0.0.5",
     });
     expect(parsed.success).toBe(false);
+  });
+
+  it("accepts a product-event drop with source and the discarded event type", () => {
+    const parsed = TelemetryEvent.safeParse({
+      type: "telemetry.drop",
+      ts: 1.0,
+      category: "email",
+      count: 1,
+      source: "event",
+      event_type: "tool.call",
+    });
+    expect(parsed.success).toBe(true);
+  });
+
+  it("accepts a trajectory drop that names only the source", () => {
+    const parsed = TelemetryEvent.safeParse({
+      type: "telemetry.drop",
+      ts: 1.0,
+      category: "email",
+      count: 1,
+      source: "trajectory",
+    });
+    expect(parsed.success).toBe(true);
+  });
+
+  it("rejects a drop source or discarded type outside the closed sets", () => {
+    expect(
+      TelemetryEvent.safeParse({
+        type: "telemetry.drop",
+        ts: 1.0,
+        category: "email",
+        count: 1,
+        source: "https://example.com",
+      }).success,
+    ).toBe(false);
+    expect(
+      TelemetryEvent.safeParse({
+        type: "telemetry.drop",
+        ts: 1.0,
+        category: "email",
+        count: 1,
+        source: "event",
+        event_type: "ops@example.com",
+      }).success,
+    ).toBe(false);
   });
 });
 

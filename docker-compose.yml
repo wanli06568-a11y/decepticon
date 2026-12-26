@@ -17,7 +17,7 @@ services:
     build:
       context: .
       dockerfile: containers/litellm.Dockerfile
-    user: "${DECEPTICON_LITELLM_USER:-10001:10001}"
+    user: "0:0"
     # #216: parameterize via DECEPTICON_STACK_NAME. Unset → ``decepticon-litellm``
     # (today's name verbatim). ``DECEPTICON_STACK_NAME=stack2`` →
     # ``decepticon-stack2-litellm``. The ``${VAR:+-${VAR}}`` form emits the
@@ -29,9 +29,10 @@ services:
     container_name: decepticon${DECEPTICON_STACK_NAME:+-${DECEPTICON_STACK_NAME}}-litellm
     volumes:
       - ./config/litellm.yaml:/app/config.yaml:ro
+      - ./config/litellm_compose_start.py:/app/litellm_compose_start.py:ro
       - ${CLAUDE_CREDENTIALS_VOLUME:-/dev/null}:/run/decepticon/claude.credentials.json:ro
       - ${CODEX_AUTH_VOLUME:-/dev/null}:/run/decepticon/codex.auth.json:ro
-    entrypoint: ["python", "/app/litellm_startup.py"]
+    entrypoint: ["python", "/app/litellm_compose_start.py"]
     command: ["--config", "/app/config.yaml", "--port", "4000"]
     ports:
       - "127.0.0.1:${LITELLM_PORT:-4000}:4000"
@@ -43,6 +44,8 @@ services:
       - LITELLM_SALT_KEY=${LITELLM_SALT_KEY:?LITELLM_SALT_KEY is required - set it in .env (decepticon onboard generates installation secrets)}
       - CLAUDE_CODE_CREDENTIALS_PATH=/run/decepticon/claude.credentials.json
       - CODEX_AUTH_PATH=/run/decepticon/codex.auth.json
+      - HOME=/tmp/decepticon-home
+      - DECEPTICON_LITELLM_USER=${DECEPTICON_LITELLM_USER:-10001:10001}
       - DATABASE_URL=postgresql://decepticon:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required - set it in .env (decepticon onboard generates installation secrets)}@postgres:5432/litellm
     depends_on:
       postgres:
@@ -68,8 +71,6 @@ services:
     restart: unless-stopped
     logging: *default-logging
 
-  # PostgreSQL — Persistent storage for LiteLLM
-  # Stores: virtual keys, spend logs, user budgets, rate limits
   postgres:
     image: postgres:17-alpine
     container_name: decepticon${DECEPTICON_STACK_NAME:+-${DECEPTICON_STACK_NAME}}-postgres
@@ -84,10 +85,12 @@ services:
       # boot of a fresh volume; the bhce-postgres-init sidecar repairs the
       # role password to the same value on every `ad` start.
       BHCE_POSTGRES_PASSWORD: ${BHCE_POSTGRES_PASSWORD:?BHCE_POSTGRES_PASSWORD is required - set it in .env (decepticon onboard generates installation secrets)}
-      # Keep shared_buffers small — Decepticon stores only LiteLLM spend
-      # logs here; the working set fits in 32MB.
-      # Default (128MB) wastes RAM in this context. work_mem is lowered
-      # from the 4MB default because queries are simple key-value lookups.
+      # reject-legacy-bhce-admin.sh runs from docker-entrypoint-initdb.d on
+      # first boot and fails closed when this value is absent.
+      BHCE_DEFAULT_ADMIN_PASSWORD: ${BHCE_DEFAULT_ADMIN_PASSWORD:?BHCE_DEFAULT_ADMIN_PASSWORD is required - set it in .env (decepticon onboard generates installation secrets)}
+      # Keep shared_buffers small. Default (128MB) wastes RAM in this
+      # context. work_mem is lowered from the 4MB default because queries
+      # are simple key-value lookups.
       POSTGRES_INITDB_ARGS: "--data-checksums"
     command:
       - "postgres"
@@ -434,6 +437,9 @@ services:
     # Note: $$ escapes compose interpolation so the literal $LANGGRAPH_STRICT_ASYNC
     # reaches the shell — the env var is set on the container via env_file:.env,
     # and the if/else decision happens at container start, not at compose render.
+    # The shipped command pins --no-reload so watchfiles cannot restart the
+    # server when a .py file under /app changes mid-stream (#1809).
+    # Development stacks set DECEPTICON_LANGGRAPH_RELOAD=1 to restore reload.
     command:
       - sh
       - -c
@@ -448,10 +454,12 @@ services:
           printf '%s' "$$graphs" | python /app/scripts/render_langgraph_runtime_config.py --require-graph autobot --output /app/langgraph.runtime.json || exit 1;
           set -- --config /app/langgraph.runtime.json;
         fi;
+        reload_flag="--no-reload";
+        if [ "$${DECEPTICON_LANGGRAPH_RELOAD:-0}" = "1" ]; then reload_flag=""; fi;
         if [ -z "$${LANGGRAPH_STRICT_ASYNC:-}" ]; then
-          exec langgraph dev "$$@" --host 0.0.0.0 --port 2024 --no-browser --n-jobs-per-worker 10 --allow-blocking;
+          exec langgraph dev "$$@" --host 0.0.0.0 --port 2024 --no-browser $$reload_flag --n-jobs-per-worker 10 --allow-blocking;
         else
-          exec langgraph dev "$$@" --host 0.0.0.0 --port 2024 --no-browser --n-jobs-per-worker 10;
+          exec langgraph dev "$$@" --host 0.0.0.0 --port 2024 --no-browser $$reload_flag --n-jobs-per-worker 10;
         fi
     build:
       context: .
@@ -506,6 +514,9 @@ services:
       - DECEPTICON_SKILLOGY_URL=http://skillogy:9100
       - BLUE_SENSOR_URL=http://blue-receiver:8082
       - BLUE_MONITOR_URL=http://blue-monitor:8085
+      # Host OS family for telemetry. The container's platform.system() is
+      # always Linux; the launcher writes linux|darwin|windows into .env.
+      - DECEPTICON_HOST_OS=${DECEPTICON_HOST_OS:-}
       # Neo4j is the sole KG backend (no DECEPTICON_KG_BACKEND needed)
       # BENCHMARK_MODE flows in via `env_file: .env` above — no need to
       # re-declare it here. Set BENCHMARK_MODE=1 in .env to engage CTF/XBOW
@@ -617,6 +628,7 @@ services:
       - DECEPTICON_STACK_NAME=${DECEPTICON_STACK_NAME:-}
       - DECEPTICON_HOME=/decepticon-home
       - DECEPTICON_HOST_HOME=${DECEPTICON_HOME:-}
+      - DECEPTICON_HOST_OS=${DECEPTICON_HOST_OS:-}
       - DECEPTICON_COMPOSE_ENV_FILE=/decepticon-home/.env
       - DECEPTICON_COMPOSE_PROJECT=decepticon${DECEPTICON_STACK_NAME:+-${DECEPTICON_STACK_NAME}}
     volumes:

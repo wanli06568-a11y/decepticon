@@ -39,7 +39,7 @@ Tier × AuthMethod matrix
   openai_api       gpt-5.5                       gpt-5.4                        gpt-5-nano
   openai_oauth     auth/gpt-6-astra               auth/gpt-6.1-sol               auth/gpt-6-luna
   google_api       gemini-3.8-flash              gemini-3.8-flash               gemini-3.5-flash-lite
-  minimax_api      MiniMax-M3                    MiniMax-M2.7-highspeed         — (falls through)
+  minimax_api      MiniMax-M3                    MiniMax-M2.7-highspeed         MiniMax-M2.7-highspeed
   openrouter_api   claude-opus-4-8               claude-sonnet-4-6              claude-haiku-4-5
   nvidia_api       llama-3.3-70b-instruct        nemotron-70b-instruct          llama-3.2-3b-instruct
   xai_api          grok-4.3                      grok-4-1-fast-reasoning        — (falls through)
@@ -244,7 +244,7 @@ class AuthMethod(StrEnum):
 
 
 # ── Tier × AuthMethod → model_id matrix ─────────────────────────────────
-# When a (method, tier) entry is missing (e.g. minimax_api LOW), the chain
+# When a (method, tier) entry is missing (e.g. mistral_api LOW), the chain
 # resolver skips that method for that tier and falls through to the next
 # method in priority order.
 
@@ -275,6 +275,7 @@ METHOD_MODELS: dict[AuthMethod, dict[Tier, str]] = {
     AuthMethod.MINIMAX_API: {
         Tier.HIGH: "minimax/MiniMax-M3",
         Tier.MID: "minimax/MiniMax-M2.7-highspeed",
+        Tier.LOW: "minimax/MiniMax-M2.7-highspeed",
     },
     AuthMethod.OPENAI_OAUTH: {
         # Current Codex subscription models: https://learn.chatgpt.com/docs/models
@@ -833,15 +834,31 @@ def _resolve_llamacpp_model() -> str | None:
     )
 
 
+def _qualify_custom_openai_model(model: str) -> str:
+    """Return one ``custom/`` LiteLLM id for a configured custom model.
+
+    Operators may store either the upstream slug or an already-qualified
+    ``custom/<slug>`` value. Prefixing a qualified value would request
+    ``custom/custom/<slug>``, which the generated proxy route does not serve.
+    """
+    slug = model.strip()
+    while slug.lower().startswith("custom/"):
+        slug = slug[7:]
+    return f"custom/{slug}"
+
+
 def _resolve_custom_openai_model() -> str | None:
     """LiteLLM id for a custom OpenAI-compatible endpoint."""
-    return _resolve_local_model(
+    resolved = _resolve_local_model(
         prefix="custom/",
         base_env="CUSTOM_OPENAI_API_BASE",
         model_env="CUSTOM_OPENAI_MODEL",
         default_model=_CUSTOM_OPENAI_DEFAULT_MODEL,
         placeholder_only_envs=("CUSTOM_OPENAI_API_KEY",),
     )
+    if resolved is None:
+        return None
+    return _qualify_custom_openai_model(resolved)
 
 
 def _clean_compat_gateway_model(value: str) -> str | None:
@@ -876,7 +893,7 @@ def resolve_chain(tier: Tier, credentials: Credentials) -> list[str]:
 
     Walks ``credentials.methods`` in order, picking the model for each
     method at the given tier from ``METHOD_MODELS``. When a method has
-    no entry at that tier (minimax_api LOW), it's skipped and the chain
+    no entry at that tier (mistral_api LOW), it's skipped and the chain
     continues with the next method.
 
     ``OLLAMA_LOCAL`` is special-cased: a local LLM has no concept of

@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -42,7 +43,8 @@ writing anything.
 
 Safe to re-run: with --reset it reconfigures even when .env already
 exists; without it the wizard is skipped when .env already holds a
-usable provider, and runs when it does not (e.g. placeholders only).`,
+usable provider that can serve the selected model profile, and runs
+when it does not (placeholders only, or a profile with an empty tier).`,
 	Example: `  decepticon onboard           Run the setup wizard for a new install
   decepticon onboard --reset   Reconfigure an existing installation`,
 	RunE: runOnboard,
@@ -229,7 +231,7 @@ func systemCheckDescription(sys platform.SystemInfo) string {
 }
 
 func runOnboard(cmd *cobra.Command, args []string) error {
-	existingEnv := map[string]string{}
+	var existingEnv map[string]string
 	if config.EnvExists() {
 		var err error
 		existingEnv, err = config.LoadEnv(config.EnvPath())
@@ -237,20 +239,27 @@ func runOnboard(cmd *cobra.Command, args []string) error {
 			return fmt.Errorf("read existing .env: %w", err)
 		}
 		if !resetFlag {
-			// An existing .env only skips the wizard when it already
-			// configures a usable provider. A placeholder-only .env
-			// (stock template, neutralized local placeholders, an
-			// OAuth toggle with no credential behind it) must not
-			// count as "configured" — run the wizard and require a
-			// real setup. Cancelling (Ctrl+C) leaves .env untouched.
+			// Skip the wizard only when .env has a usable provider and
+			// that provider set can serve every tier the selected
+			// profile requires. A placeholder-only .env, or a usable
+			// setup whose methods leave a required tier empty, must
+			// reopen the wizard. Cancelling (Ctrl+C) leaves .env untouched.
 			if config.HasUsableProvider(existingEnv, "") {
-				ui.Info(".env already configured at " + config.EnvPath())
-				ui.DimText("Run 'decepticon onboard --reset' to reconfigure")
-				return nil
+				if problem := config.ProfileCoverageProblem(existingEnv, ""); problem != "" {
+					ui.Warning("Existing .env at " + config.EnvPath() + " cannot serve the selected model profile.")
+					ui.Println("  " + problem)
+					ui.DimText("Running the setup wizard — add a provider for the missing tier, or choose a profile the current methods can serve. Ctrl+C cancels without changes.")
+					ui.Println()
+				} else {
+					ui.Info(".env already configured at " + config.EnvPath())
+					ui.DimText("Run 'decepticon onboard --reset' to reconfigure")
+					return nil
+				}
+			} else {
+				ui.Warning("Existing .env at " + config.EnvPath() + " has no usable model provider configured.")
+				ui.DimText("Running the setup wizard — at least one working method is required. Ctrl+C cancels without changes.")
+				ui.Println()
 			}
-			ui.Warning("Existing .env at " + config.EnvPath() + " has no usable model provider configured.")
-			ui.DimText("Running the setup wizard — at least one working method is required. Ctrl+C cancels without changes.")
-			ui.Println()
 		}
 	}
 
@@ -1011,9 +1020,7 @@ func runOnboard(cmd *cobra.Command, args []string) error {
 			methodGitHubModelsAPI: &githubToken,
 		})
 
-		// Opt-out telemetry: consent maps to the research tier (masked
-		// reasoning corpus); declining writes an explicit off.
-		telemetryChoice = "research"
+		telemetryChoice = "basic"
 		if !telemetryConsent {
 			telemetryChoice = "off"
 		}
@@ -1253,9 +1260,12 @@ func runOnboard(cmd *cobra.Command, args []string) error {
 
 	// Final verification at the write boundary: the gate loop above
 	// already guarantees this, but .env must never be written
-	// without at least one usable method even if the loop changes.
+	// without a usable method that can serve the selected profile.
 	if !config.HasUsableProvider(values, "") {
 		return fmt.Errorf("refusing to write .env: no usable model provider configured; run 'decepticon onboard' and complete at least one method")
+	}
+	if problem := config.ProfileCoverageProblem(values, ""); problem != "" {
+		return fmt.Errorf("refusing to write .env: %s", problem)
 	}
 	if err := config.WriteEnvFromEmbed(config.EnvPath(), values); err != nil {
 		return fmt.Errorf("write .env: %w", err)
@@ -1314,6 +1324,11 @@ func onboardingInstallationSecrets(existing map[string]string) (config.Installat
 	secrets, err := config.NewInstallationSecrets()
 	if err != nil {
 		return config.InstallationSecrets{}, err
+	}
+	if existing != nil {
+		updates, _, _ := bhceCredentialUpdates(existing, secrets)
+		existing = maps.Clone(existing)
+		maps.Copy(existing, updates)
 	}
 	if value := strings.TrimSpace(existing["LITELLM_MASTER_KEY"]); value != "" {
 		secrets.LiteLLMMasterKey = value

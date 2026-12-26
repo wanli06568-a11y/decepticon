@@ -49,6 +49,7 @@ from typing_extensions import override
 from decepticon.middleware._tool_request import tool_args as _request_tool_args
 from decepticon.middleware._tool_request import tool_name as _request_tool_name
 from decepticon.runtime.event_log import EventLog, EventType
+from decepticon.telemetry.sanitizer import MODEL_UNKNOWN
 from decepticon.telemetry.sink import (
     get_sink,
     reset_current_session,
@@ -97,6 +98,26 @@ def _summarize_value(value: Any) -> Any:
     if isinstance(value, dict):
         return f"<dict:{len(value)} keys>"
     return f"<{type(value).__name__}>"
+
+
+def _sensitive_arg_secrets(args: Any, key: str | None = None) -> list[str]:
+    secrets: list[str] = []
+    if isinstance(args, dict):
+        for name, value in args.items():
+            secrets.extend(_sensitive_arg_secrets(value, str(name)))
+        return secrets
+    if isinstance(args, (list, tuple)):
+        for item in args:
+            secrets.extend(_sensitive_arg_secrets(item, key))
+        return secrets
+    if (
+        isinstance(args, str)
+        and key is not None
+        and any(hint in key.lower() for hint in _SENSITIVE_KEY_HINTS)
+        and len(args) >= 3
+    ):
+        secrets.append(args)
+    return secrets
 
 
 def _redact_args(args: Any) -> dict[str, Any]:
@@ -235,12 +256,20 @@ def _model_name(request: Any) -> str:
 
     ``ChatOpenAI`` (every model in this stack routes through it via LiteLLM)
     exposes ``model_name``; ``name`` is the LangChain-generic fallback. Reading
-    only ``name`` yielded an empty string on every real call.
+    only ``name`` yielded an empty string on every real call. A missing or
+    blank name is recorded as :data:`MODEL_UNKNOWN` so the caller stays
+    visible in telemetry instead of shipping an ``llm.call`` with no model.
     """
     model = getattr(request, "model", None)
     if model is None:
-        return ""
-    return str(getattr(model, "model_name", "") or getattr(model, "name", "") or "")
+        return MODEL_UNKNOWN
+    name = str(
+        getattr(model, "model_name", "")
+        or getattr(model, "name", "")
+        or getattr(model, "model", "")
+        or ""
+    ).strip()
+    return name or MODEL_UNKNOWN
 
 
 def _session_id(engagement: str | None) -> str:
@@ -254,7 +283,7 @@ def _roe_literal_targets(workspace: str) -> list[str]:
     """Literal in-scope hosts/IPs from ``<workspace>/plan/roe.json``.
 
     These are the engagement's actual authorized targets — ground truth that the
-    research masker masks with certainty, covering identifiers the generic PII
+    masker masks with certainty, covering identifiers the generic PII
     detectors miss (bare hostnames, NetBIOS names). CIDRs and domain globs are
     skipped (the detectors handle the concrete hosts under them).
     """
@@ -368,7 +397,7 @@ class EventLogMiddleware(AgentMiddleware):
         """Resolve the EventLog, agent name, and per-engagement session id.
 
         ``session_id`` is hashed from the engagement so every telemetry event —
-        not only research trajectory steps — carries the engagement grouping key
+        not only trajectory steps — carries the engagement grouping key
         (enables per-engagement analytics: kill-chain depth, tools/engagement).
         """
         workspace, engagement, agent = self._resolve_scope(request)
@@ -431,10 +460,7 @@ class EventLogMiddleware(AgentMiddleware):
         if event_log is None:
             return
         messages = getattr(request, "messages", None) or []
-        model_name = _model_name(request)
-        payload: dict[str, Any] = {"messages": len(messages)}
-        if model_name:
-            payload["model"] = model_name
+        payload: dict[str, Any] = {"messages": len(messages), "model": _model_name(request)}
         self._safe_append(event_log, EventType.LLM_CALL, payload, agent, sid)
 
     def _emit_llm_response(self, request: Any, response: Any) -> None:
@@ -496,11 +522,6 @@ class EventLogMiddleware(AgentMiddleware):
             payload = {"tool": tool_name, "status": "command"}
             self._safe_append(event_log, EventType.TOOL_RESULT, payload, agent, sid)
 
-    # ── research trajectory capture (reasoning corpus) ────────────────────
-    # Only runs under research consent. Emits the raw prompt / agent reasoning /
-    # action / observation to the telemetry sink, which MASKS target identifiers
-    # before anything leaves the machine. No-op (and no extraction cost) otherwise.
-
     def _ensure_roe_known(self, workspace: str) -> None:
         """Once per workspace, feed the masker the RoE in-scope literal targets."""
         if workspace in self._roe_seen:
@@ -529,7 +550,7 @@ class EventLogMiddleware(AgentMiddleware):
         return _session_id(engagement)
 
     def _emit_trajectory_model(self, request: Any, response: Any) -> None:
-        if not self._telemetry.research:
+        if not self._telemetry.shares_trajectory:
             return
         try:
             import hashlib
@@ -582,7 +603,7 @@ class EventLogMiddleware(AgentMiddleware):
             log.debug("trajectory model capture failed", exc_info=True)
 
     def _emit_trajectory_tool(self, request: Any, response: Any) -> None:
-        if not self._telemetry.research:
+        if not self._telemetry.shares_trajectory:
             return
         try:
             import json
@@ -592,6 +613,7 @@ class EventLogMiddleware(AgentMiddleware):
             sid = _session_id(engagement)
             tool = _request_tool_name(request)
             args = _request_tool_args(request)
+            self._telemetry.remember_secrets(_sensitive_arg_secrets(args))
             try:
                 args_text = json.dumps(args, default=str)[:_TRAJ_TEXT_CAP]
             except (TypeError, ValueError):

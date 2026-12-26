@@ -3,7 +3,6 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
-use std::time::SystemTime;
 
 use quantum_agent_harness::prelude::{Fail, ToolRef, tool_fn};
 use regex::Regex;
@@ -15,8 +14,14 @@ use super::{confined_repo, corpus, selected_len};
 static HEADING: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^(#{1,6})\s+(.*?)\s*#*\s*$").expect("markdown heading expression")
 });
-type RecipeCache = HashMap<(PathBuf, usize), (Option<SystemTime>, Vec<Recipe>)>;
-static CACHE: LazyLock<Mutex<RecipeCache>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+type RecipeEntries = HashMap<(PathBuf, usize), (String, Vec<Recipe>)>;
+
+#[derive(Default)]
+struct RecipeCache {
+    entries: RecipeEntries,
+}
+
+static CACHE: LazyLock<Mutex<RecipeCache>> = LazyLock::new(|| Mutex::new(RecipeCache::default()));
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct Recipe {
@@ -110,24 +115,9 @@ fn markdown_files(directory: &Path, files: &mut Vec<PathBuf>) {
     }
 }
 
-pub fn load_recipes(root: Option<&Path>, limit: usize) -> Vec<Recipe> {
-    let Some(repo) = confined_repo(root, "book-of-secret-knowledge") else {
-        return Vec::new();
-    };
-    let modified = std::fs::metadata(&repo)
-        .and_then(|metadata| metadata.modified())
-        .ok();
-    let key = (repo.clone(), limit);
-    if let Some((_, cached)) = CACHE
-        .lock()
-        .expect("recipe cache mutex")
-        .get(&key)
-        .filter(|(cached_modified, _)| *cached_modified == modified)
-    {
-        return cached.clone();
-    }
+fn read_recipes(repo: &Path, limit: usize) -> Vec<Recipe> {
     let mut files = Vec::new();
-    markdown_files(&repo, &mut files);
+    markdown_files(repo, &mut files);
     files.sort();
     let mut recipes = Vec::new();
     for file in files {
@@ -140,19 +130,49 @@ pub fn load_recipes(root: Option<&Path>, limit: usize) -> Vec<Recipe> {
         }
     }
     recipes.truncate(limit);
-    CACHE
-        .lock()
-        .expect("recipe cache mutex")
-        .insert(key, (modified, recipes.clone()));
     recipes
 }
 
+pub fn load_recipes(root: Option<&Path>, limit: usize) -> Vec<Recipe> {
+    loop {
+        if let Some(repo) = confined_repo(root, "book-of-secret-knowledge") {
+            let generation = root
+                .map(|root| super::generation::current(root, "book-of-secret-knowledge"))
+                .unwrap_or_default();
+            let cache = CACHE.lock().expect("recipe cache mutex");
+            if let Some((_, cached)) = cache
+                .entries
+                .get(&(repo, limit))
+                .filter(|(cached_generation, _)| *cached_generation == generation)
+            {
+                return cached.clone();
+            }
+        }
+        let Some((repo, generation, recipes)) =
+            super::generation::stable_snapshot(root, "book-of-secret-knowledge", |repo| {
+                read_recipes(repo, limit)
+            })
+        else {
+            return Vec::new();
+        };
+        if root.is_some_and(|root| {
+            super::generation::current(root, "book-of-secret-knowledge") != generation
+        }) {
+            continue;
+        }
+        let mut cache = CACHE.lock().expect("recipe cache mutex");
+        cache
+            .entries
+            .insert((repo, limit), (generation, recipes.clone()));
+        return recipes;
+    }
+}
+
 pub(super) fn invalidate_cache_for_root(root: &Path) {
+    let _ = super::generation::publish(root, "book-of-secret-knowledge");
     if let Some(repo) = confined_repo(Some(root), "book-of-secret-knowledge") {
-        CACHE
-            .lock()
-            .expect("recipe cache mutex")
-            .retain(|(path, _), _| path != &repo);
+        let mut cache = CACHE.lock().expect("recipe cache mutex");
+        cache.entries.retain(|(path, _), _| path != &repo);
     }
 }
 

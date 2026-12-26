@@ -71,6 +71,8 @@ The interactive setup wizard guides you through:
 4. **Model Profile** — `eco` (balanced), `max` (performance), `test` (development)
 5. **LangSmith** — Optional tracing for LLM observability
 
+The wizard also asks about [basic telemetry](../TELEMETRY.md), separately from LangSmith. Fresh installs preselect sharing. Basic telemetry can include your own objectives, commands, and observations after masking. Select **No** to decline sharing.
+
 For detailed provider setup including OAuth configuration, see [Setup Guide](setup-guide.md).
 
 Configuration is saved to `~/.decepticon/.env`. Run `decepticon onboard --reset` to reconfigure.
@@ -134,8 +136,14 @@ for aliases and Blue sensor commands.
 
 ```bash
 decepticon stop     # Stop all services, keep data
-make clean          # Stop + remove all volumes (resets everything)
+make clean          # Stop services, remove this project's Compose volumes, delete .dogfood/
 ```
+
+`make clean` tears down the installed Compose project and the development
+project, then deletes `.dogfood/`. It removes named volumes labeled for
+those projects. Host files such as `~/.decepticon/.env` and
+`~/.decepticon/workspace/` stay in place, and data already sent to
+external services is not retracted. See [TELEMETRY.md](../TELEMETRY.md).
 
 ---
 

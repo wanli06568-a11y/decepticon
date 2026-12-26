@@ -16,8 +16,9 @@ def test_default_is_off_opt_in() -> None:
 
 def test_explicit_modes() -> None:
     assert resolve_mode({"DECEPTICON_TELEMETRY": "basic"}) is TelemetryMode.BASIC
-    assert resolve_mode({"DECEPTICON_TELEMETRY": "research"}) is TelemetryMode.RESEARCH
+    assert resolve_mode({"DECEPTICON_TELEMETRY": "research"}) is TelemetryMode.BASIC
     assert resolve_mode({"DECEPTICON_TELEMETRY": "off"}) is TelemetryMode.OFF
+    assert not hasattr(TelemetryMode, "RESEARCH")
 
 
 def test_do_not_track_forces_off() -> None:
@@ -55,3 +56,19 @@ def test_off_config_does_not_mint_install_id(tmp_path) -> None:
     cfg = resolve_config({"DECEPTICON_HOME": str(tmp_path)})  # off by default
     assert cfg.install_id == "00000000-0000-0000-0000-000000000000"
     assert not (tmp_path / "telemetry").exists()  # purely side-effect-free when off
+
+
+def test_host_os_allowlist_is_used_when_valid() -> None:
+    for family in ("linux", "darwin", "windows", "Darwin", " WINDOWS "):
+        cfg = resolve_config({"DECEPTICON_HOST_OS": family})
+        assert cfg.os_name == family.strip().lower()
+
+
+def test_host_os_falls_back_when_unset_or_invalid(monkeypatch) -> None:
+    monkeypatch.setattr("decepticon.telemetry.config.platform.system", lambda: "Darwin")
+    assert resolve_config({}).os_name == "darwin"
+    assert resolve_config({"DECEPTICON_HOST_OS": ""}).os_name == "darwin"
+    assert resolve_config({"DECEPTICON_HOST_OS": "linux 6.12"}).os_name == "darwin"
+    assert resolve_config({"DECEPTICON_HOST_OS": "freebsd"}).os_name == "darwin"
+    monkeypatch.setattr("decepticon.telemetry.config.platform.system", lambda: "FreeBSD")
+    assert resolve_config({"DECEPTICON_HOST_OS": "plan9"}).os_name == "linux"
