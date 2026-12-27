@@ -3,6 +3,7 @@
 import asyncio
 import json
 import logging
+import os
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -11,6 +12,7 @@ from langchain_core.messages import HumanMessage, ToolMessage
 from langchain_openai import ChatOpenAI
 
 from decepticon.llm.factory import (
+    _API_METHOD_ENV,
     LLM_MAX_TOKENS_ENV,
     LLMFactory,
     _is_real_key,
@@ -30,6 +32,20 @@ from decepticon_core.types.llm import (
     ModelProfile,
     ProxyConfig,
 )
+
+
+@pytest.fixture(autouse=True)
+def _scrub_ambient_provider_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Credential detection reads the process environment, so any provider key
+    exported by the developer shell would break every exact-chain assertion
+    below. Scrub the factory's own ``_API_METHOD_ENV`` map whole — plus the
+    ``GH_TOKEN`` alias and the OAuth intent flags — so adding a provider to the
+    factory cannot silently make this module host-dependent.
+    """
+    for env_var in (*_API_METHOD_ENV.values(), "GH_TOKEN"):
+        monkeypatch.delenv(env_var, raising=False)
+    for env_var in [name for name in os.environ if name.startswith("DECEPTICON_AUTH_")]:
+        monkeypatch.delenv(env_var, raising=False)
 
 
 class TestIsRealKey:
@@ -125,6 +141,15 @@ class TestOAuthCredentialsPresent:
         monkeypatch.setenv("HOME", str(tmp_path))
         monkeypatch.setenv("CODEX_AUTH_PATH", str(good))
         assert _oauth_credentials_present(AuthMethod.OPENAI_OAUTH) is True
+
+    def test_grok_cli_path_via_env_override(self, monkeypatch, tmp_path) -> None:
+        good = tmp_path / "auth.json"
+        good.write_text(
+            '{"https://auth.x.ai::b1a00492-073a-47ea-816f-4c329264a828": {"key": "session"}}'
+        )
+        monkeypatch.setenv("HOME", str(tmp_path))
+        monkeypatch.setenv("GROK_AUTH_PATH", str(good))
+        assert _oauth_credentials_present(AuthMethod.GROK_OAUTH) is True
 
 
 class TestOAuthEnvCredentials:
@@ -281,6 +306,12 @@ class TestMaxTokensResolution:
 
 
 class TestLLMFactory:
+    @pytest.fixture(autouse=True)
+    def _configured_provider_for_payloads(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        # Payload serialization now refuses a process with no usable provider.
+        # These tests inspect request shape, not credential discovery.
+        monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-api03-realtokenfortestingauthrouting12345")
+
     def setup_method(self):
         self.proxy = ProxyConfig(url="http://localhost:4000", api_key="test-key")
         # Build an explicit mapping so the test doesn't depend on env vars.
@@ -403,6 +434,7 @@ class TestLLMFactory:
 
         monkeypatch.delenv(LLM_MAX_TOKENS_ENV, raising=False)
         monkeypatch.setenv("DECEPTICON_LLM_DISABLE_STREAMING", "true")
+        monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-api03-realtokenfortestingauthrouting12345")
         server = ThreadingHTTPServer(("127.0.0.1", 0), ProxyHandler)
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
@@ -481,6 +513,8 @@ class TestLLMFactory:
     )
     def test_claude_tool_turn_preserves_thinking_blocks(self, monkeypatch, model_id) -> None:
         from decepticon.llm.factory import _ClaudeThinkingChatOpenAI
+
+        monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-api03-realtokenfortestingauthrouting12345")
 
         requests: list[dict] = []
         blocks = [
@@ -578,6 +612,7 @@ class TestLLMFactory:
         assert all("temperature" not in request for request in requests)
 
     def test_gpt6_tool_call_posts_to_proxy_responses_endpoint(self, monkeypatch) -> None:
+        monkeypatch.setenv("OPENAI_API_KEY", "sk-proj-realopenaitokenfortestingauthrouting12345")
         requests: list[tuple[str, dict]] = []
 
         class ProxyHandler(BaseHTTPRequestHandler):

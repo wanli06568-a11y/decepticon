@@ -39,13 +39,15 @@ between that virtual path and the host disk:
 
 | Layer | Component | Responsibility |
 |-------|-----------|----------------|
-| Agent-facing | `FilesystemMiddleware` (`middleware/filesystem.py`) | Exposes `ls / read / write / edit / grep / glob / download_files`. No `execute` tool — shell goes through the bash tool. |
-| Engagement scoping | `EngagementFilesystemBackend` | Maps virtual `/workspace` → real `/workspace/<engagement-slug>` and rejects path traversal (`/workspace/../etc`). Writes a `.engagement` marker at the root on first use. |
-| Transport | `HTTPSandbox` (`backends/http_sandbox.py`) | Forwards every file op over HTTP to the sandbox daemon (`/upload_files`, `/download_files`, …). |
+| Agent-facing | Source Quantum mounts `DecepticonFilesystemMiddleware`. Published `v2.2.2` uses `FilesystemMiddleware` (`middleware/filesystem.py`). Both expose file tools and no `execute` tool. Shell goes through the bash tool. |
+| Engagement scoping | Source Quantum uses `EngagementBackend` and `WorkspaceScope`. Published `v2.2.2` uses `EngagementFilesystemBackend`. Both map virtual `/workspace` onto the run workspace and reject path traversal such as `/workspace/../etc`. Both write a `.engagement` marker at the root on first use. |
+| Transport | Source Quantum uses the admitted OpenShell backend when `DECEPTICON_OPENSHELL_ENDPOINT` is set. Published `v2.2.2` uses `HTTPSandbox` (`backends/http_sandbox.py`) over HTTP to the sandbox daemon. |
 
-Inside the sandbox container, the daemon (`sandbox_server/app.py` wrapping
-`sandbox_kernel/`) executes the actual disk operations. The container's
-`/workspace` is **bind-mounted** from the host:
+The Kali sandbox image runs `decepticon_sandbox.server` over
+`decepticon_sandbox.kernel`. Source Quantum file tools reach an admitted
+OpenShell sandbox when the endpoint is set. When the endpoint is empty, Quantum
+uses a development state backend. Published `v2.2.2` uses the HTTP sandbox
+daemon. The container `/workspace` is **bind-mounted** from the host:
 
 ```
 ~/.decepticon/workspace/<engagement-slug>/   (host)
@@ -149,9 +151,11 @@ The filesystem middleware exposes these tools to every agent that mounts it:
 | `grep(pattern, …)` | Search workspace file contents |
 | `download_files(...)` | Pull files out of the sandbox |
 
-There is no `execute`/shell tool in the filesystem middleware — all command
-execution flows through the four bash tools using `HTTPSandbox` and the sandbox kernel,
-which runs in persistent tmux sessions and logs to `.sessions/<name>.log`.
+There is no `execute`/shell tool in the filesystem middleware. Command
+execution flows through the bash tools. Source Quantum attaches those tools
+after OpenShell admission. Published `v2.2.2` uses `HTTPSandbox` and the
+sandbox kernel, which runs in persistent tmux sessions and logs to
+`.sessions/<name>.log`.
 
 **The `${WORKSPACE}` anchor (hard rule).** Operational agents'
 first bash action sets and exports the workspace root:
@@ -363,8 +367,10 @@ A community/downstream plugin agent (registered under the `decepticon.subagents`
 entry-point group, declaring `parent_agents=("decepticon",)`) inherits the
 file contract for free if it:
 
-1. **Mounts `FilesystemMiddleware`** so it gets the scoped `/workspace`
-   tools — never write outside `/workspace`.
+1. **Mounts the filesystem slot** so it gets the scoped `/workspace`
+   tools — never write outside `/workspace`. Source Quantum mounts
+   `DecepticonFilesystemMiddleware`. Published `v2.2.2` mounts
+   `FilesystemMiddleware`.
 2. **Anchors `${WORKSPACE}`** in its first bash call and uses absolute
    workspace paths for every artifact.
 3. **Writes findings via the finding protocol** — `load_skill(

@@ -21,7 +21,18 @@ the obligation list; the map and the contract do not close an obligation.
   structural events and, with basic consent, masked trajectory steps, with
   fail-closed Tier-C scanning. Off ships nothing. A stored `research` value
   maps to basic.
-- Rust: no telemetry.
+- Rust: the event-log path ships structural events and, with basic consent,
+  masked trajectory steps. `research` maps to basic. Off ships nothing.
+  Finding and OPPLAN ground-truth emitters now match the Python
+  `record_finding` and `record_phase` payloads on
+  `validate_workspace_finding` and `update_objective`. The unattached
+  Quantum `validate_finding` tool now emits the same finding payload
+  after a graph persist. Unattached Quantum tools `bounty_scope_check`
+  and `format_bounty_report` now exist in `research/bounty.rs` and match
+  the Python bounty JSON, graph, markdown, and `record_finding` payload.
+  They are not registered on live role inventories. This does not close
+  Telemetry: remaining emitters and gateway-schema verification are
+  still open.
 - Closed by: Rust emits the same event schema under the same consent states and
   Tier-C scanning, verified against the gateway schema.
 
@@ -32,16 +43,19 @@ the obligation list; the map and the contract do not close an obligation.
 - Source: #1456, #1822. The shared LiteLLM handler now reports refusals as
   `finish_reason: content_filter` with `stop_details`. Maintainer decision:
   ordinary invoke and stream match Python.
-- Closed by: Independent recheck on `4e868db252371a43601cc2cbf9c8a16a35baed44`.
-  Quantum `POST /runs/wait` and `POST /runs/stream` against a loopback refusal
-  both returned HTTP 200 with an empty assistant turn and
-  `finish_reason: content_filter`. Neither raised
-  `ContentFilterFinishReasonError`. Commands included `git fetch origin main`,
-  `scripts/dev-rust.sh +1.100 build --locked --bin server`, the Quantum server
-  start with `DECEPTICON_QUANTUM_MODEL_BASE_URL=http://127.0.0.1:18081/v1`, and
-  those two Quantum HTTP posts with `assistant_id: decepticon`. Limits: Python
-  LangGraph HTTP was not started. LiteLLM handler tests were not rerun. Quantum
-  `/runs/stream` still sent a non-stream model request.
+- Closed by: `runtime/quantum-agent/tests/content_filter_refusal.rs`
+  `ordinary_invoke_and_stream_keep_content_filter_refusal` starts the real
+  `server` binary against a loopback OpenAI mock of a Claude OAuth-style
+  refusal. The mock returns empty assistant content and
+  `finish_reason: content_filter`. A streamed refusal uses a LiteLLM-shaped
+  final chunk with `delta: {}`. `POST /runs/wait` with
+  `assistant_id: decepticon` returns HTTP 200, an empty AI turn, and
+  `finish_reason: content_filter`; the mock sees `stream: false`.
+  `POST /runs/stream` with `stream_mode: ["values", "messages"]` returns
+  HTTP 200, a last `values` AI message that is empty with
+  `finish_reason: content_filter`, and no error event; the mock sees
+  `stream: true`. Neither path raises `ContentFilterFinishReasonError`.
+  Structured parse and HTTP 400 `content_filter` stay out of scope.
 
 ### Windows event log append
 

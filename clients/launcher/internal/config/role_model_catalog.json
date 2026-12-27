@@ -283,6 +283,10 @@
       "prefixes": [],
       "oauth_paths": [
         [
+          "GROK_AUTH_PATH",
+          "~/.grok/auth.json"
+        ],
+        [
           "GROK_TOKENS_PATH",
           "~/.config/grok/tokens.json"
         ]
@@ -710,6 +714,10 @@
       "temperature": 0.2
     },
     "blue_cell": {
+      "tier": "mid",
+      "temperature": 0.2
+    },
+    "autobot": {
       "tier": "mid",
       "temperature": 0.2
     },

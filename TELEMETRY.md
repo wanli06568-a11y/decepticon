@@ -1,39 +1,52 @@
 # Decepticon Telemetry
 
 Decepticon can send usage telemetry to help maintainers improve the OSS
-product. Fresh installs configured through the launcher setup have telemetry
-**on by default**, and you can explicitly turn it off during setup or anytime
-afterward. The default launcher choice is the basic tier, which may contain
-sensitive context even after identifier masking.
+product. Fresh launcher installs default to **basic telemetry**, including
+identifier-masked objectives, reasoning, commands, and observations. You can
+turn it off during setup or anytime afterward. Sensitive context can remain
+even after identifier masking.
 
 ## TL;DR
 
-- **On by default in launcher setup.** The sharing option is preselected.
-  Setup writes `DECEPTICON_TELEMETRY=basic` if you leave it selected and
-  `DECEPTICON_TELEMETRY=off` if you decline.
+- **Basic by default in launcher setup.** Accepting the default writes
+  `DECEPTICON_TELEMETRY=basic`; declining writes `off`.
+  Reopening setup preserves existing opt-outs, kill switches, and endpoint
+  policy, including an intentionally empty endpoint.
 - **Turn it off anytime:** set `DECEPTICON_TELEMETRY=off` in
   `~/.decepticon/.env`, run `decepticon-cli telemetry off`, or set
   `DO_NOT_TRACK=1`.
 - **Basic mode:** set `DECEPTICON_TELEMETRY=basic` to share structural
-  stats and identifier-masked reasoning steps. A stored or configured
-  value of `research` maps to `basic`.
-- **Manual installs and upgrades:** the environment template and an unset
-  mode default to `off`. The one-time upgrade prompt for older installations
-  defaults to declining sharing.
-- **Nothing is sent** without a `DECEPTICON_TELEMETRY_ENDPOINT` (shipped in the
+  stats and identifier-masked reasoning steps, including objectives and messages.
+- **Legacy research values:** `research` resolves to `basic`.
+  There is no separate research tier.
+- **Source checkout:** copying [`.env.example`](.env.example) from the
+  repository root sets `off` and supplies no endpoint.
+- **Launcher template:** [`clients/launcher/internal/config/env.example`](clients/launcher/internal/config/env.example)
+  sets `basic` and includes an endpoint. Updates can add missing keys without
+  replacing an existing consent value or an explicitly empty endpoint.
+  The one-time upgrade prompt for older installations defaults to **No**.
+- **Upgrading with an earlier `basic` choice:** that choice did not cover
+  message text, so the launcher asks again. A start without a terminal sets
+  `off` until you can answer. Setting `DECEPTICON_TELEMETRY=basic` again
+  before that answer does not count as consent. The next start without a
+  terminal sets `off` again.
+- **Nothing is sent** without a `DECEPTICON_TELEMETRY_ENDPOINT` (shipped in the launcher's
   `.env` template; backfilled into existing installs on update).
-- **See exactly what would be sent:** `decepticon-cli telemetry preview`.
+- **Preview structural events:** `decepticon-cli telemetry preview` shows
+  a local sample even when sharing is off. It sends nothing. The sample
+  omits the objectives and messages that `basic` can include. Keep the
+  output private because it can contain your `install_id`.
 
 ## Controls
 
 | Variable / command | Effect |
 |---|---|
-| `DECEPTICON_TELEMETRY=off\|basic` | consent mode (template default `off`; unset ⇒ `off`; `research` maps to `basic`) |
+| `DECEPTICON_TELEMETRY=off\|basic` | launcher template defaults to `basic`, repository template to `off`. Legacy `research` resolves to `basic`. |
 | `DO_NOT_TRACK=1` | standard kill switch — forces `off` |
 | `BENCHMARK_MODE=1` | forces `off` — benchmark prompts are harness-generated, not user activity |
 | `DECEPTICON_TELEMETRY_ENDPOINT=<url>` | gateway URL; unset ⇒ nothing is sent |
 | `decepticon-cli telemetry status` | show resolved mode / endpoint / anonymous id |
-| `decepticon-cli telemetry preview` | print the exact payload for a sample run |
+| `decepticon-cli telemetry preview` | show sample structural events without sending them |
 | `decepticon-cli telemetry off` / `on` | persistent opt-out marker (overrides env) |
 
 ## What is collected
@@ -109,9 +122,11 @@ Every batch carries a non-identifying envelope: a random `install_id` (a UUID
 minted on first use — never machine- or IP-derived), the Decepticon version, and
 the host OS family (`linux`/`darwin`/`windows`). The launcher records that
 family in `DECEPTICON_HOST_OS` so a Linux container does not report every
-install as `linux`. No OS version or other host details are collected.
+install as `linux`. The Python client can also include the CPU architecture
+(`client.arch`) and Python version (`client.py`). Both fields are absent
+from the local preview. The OS family excludes the OS version.
 
-### Example (exactly what leaves the machine)
+### Example (basic telemetry events)
 
 ```json
 {
@@ -190,8 +205,16 @@ anonymization.
 - **Identity:** a random `install_id` (never machine- or IP-derived) plus a
   per-engagement `session_id` that is a salted hash. Neither is linked to an
   account; we cannot contact you from telemetry alone.
-- **Retention.** The analytics backend uses its default retention period.
-  We have not published a specific time window or provided self-service deletion.
+- **Retention.** The client, the gateway, and the exporter in this
+  repository set no retention period and no deletion trigger. The gateway
+  forwards batches to the maintainers' PostHog project. No code in this
+  repository expires those events. There is no fixed expiry here, and
+  there is no self-service deletion.
+- **Separate copies.** `telemetry-gateway/export_corpus.py` can write
+  training JSONL reconstructed from PostHog.
+  `telemetry-gateway/redact_corpus.py` can write a training set and a
+  quarantine file from that export. This repository sets no retention
+  period for those files.
 - **Stop future sharing.** Set `DECEPTICON_TELEMETRY=off` or `DO_NOT_TRACK=1`,
   or run `decepticon-cli telemetry off`. Turning sharing off does not delete
   data already sent.
@@ -200,6 +223,9 @@ anonymization.
   `install_id` and the output of `decepticon-cli telemetry status` and
   `decepticon-cli telemetry preview` private. If you already opted out,
   leave sharing off and let the maintainers know if the ID is unavailable.
+  `telemetry-gateway/build_dashboard.py` records that PostHog cannot delete
+  these events. The gateway sets `$process_person_profile` to false, and
+  person deletion is the only supported removal path.
 
 ## How it is sent
 

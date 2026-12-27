@@ -277,7 +277,6 @@ func runOnboard(cmd *cobra.Command, args []string) error {
 		nvidiaKey              string
 		geminiSessionCookies   string
 		copilotRefreshToken    string
-		grokSessionToken       string
 		perplexitySessionToken string
 		ollamaAPIBase          = defaultOllamaAPIBase
 		ollamaModel            = defaultOllamaModel
@@ -317,7 +316,7 @@ func runOnboard(cmd *cobra.Command, args []string) error {
 		language            = "en"
 		useLangSmith        bool
 		langSmithKey        string
-		telemetryConsent    = true // opt-out: default to sharing (masked)
+		telemetryChoice     = onboardingTelemetryChoice(existingEnv)
 	)
 	// Probe the host environment so the wizard can confirm — up front —
 	// that this machine (whatever OS/arch it is) can actually run the
@@ -363,7 +362,7 @@ func runOnboard(cmd *cobra.Command, args []string) error {
 						huh.NewOption("OpenRouter API Key — sk-or-...", methodOpenRouterAPI),
 						huh.NewOption("Nvidia NIM API Key — nvapi-...", methodNvidiaAPI),
 						huh.NewOption("Gemini Advanced     — Google One AI Premium subscription (gemini-sub/*)", methodGoogleOAuth),
-						huh.NewOption("SuperGrok           — X Premium+ Grok subscription (grok-sub/*)", methodGrokOAuth),
+						huh.NewOption("SuperGrok           — Grok subscription via `grok login` (grok-sub/*)", methodGrokOAuth),
 						huh.NewOption("GitHub Copilot Pro  — Copilot subscription (copilot/*)", methodCopilotOAuth),
 						huh.NewOption("Perplexity Pro      — Perplexity subscription (pplx-sub/*)", methodPerplexityOAuth),
 						huh.NewOption("AWS Bedrock         — Anthropic models on AWS (bedrock/*)", methodBedrockAPI),
@@ -544,17 +543,12 @@ func runOnboard(cmd *cobra.Command, args []string) error {
 			).Title("2 / 5  ·  Gemini Advanced").
 				WithHideFunc(func() bool { return !contains(methods, methodGoogleOAuth) }),
 
-			// Step 2-oauth-ii: SuperGrok subscription
+			// Step 2-oauth-ii: SuperGrok subscription. Same CLI-file path
+			// as ChatGPT: onboard names `grok login` and writes no secret.
 			huh.NewGroup(
 				huh.NewNote().
 					Title("SuperGrok Subscription").
-					Description("Open grok.com → DevTools → Application →\nCookies → grok.com → copy the value of\n`auth_token`. Or leave blank to use\nGROK_ACCESS_TOKEN / ~/.config/grok/tokens.json."),
-				huh.NewInput().
-					Title("GROK_SESSION_TOKEN").
-					Placeholder("paste auth_token cookie value (leave blank to skip)").
-					EchoMode(huh.EchoModePassword).
-					Value(&grokSessionToken).
-					Validate(optionalNonPlaceholder("GROK_SESSION_TOKEN")),
+					Description("Run `grok login` on the host so\n~/.grok/auth.json exists. The launcher\nmounts that file into LiteLLM."),
 			).Title("2 / 5  ·  SuperGrok").
 				WithHideFunc(func() bool { return !contains(methods, methodGrokOAuth) }),
 
@@ -949,16 +943,11 @@ func runOnboard(cmd *cobra.Command, args []string) error {
 			).Title("5 / 5  ·  LangSmith").
 				WithHideFunc(func() bool { return !useLangSmith }),
 
-			// Step 5c: usage telemetry consent (opt-out — default yes)
+			// Step 5c: basic telemetry consent; preserve existing opt-outs.
 			huh.NewGroup(
-				huh.NewConfirm().
-					Title(migrate.TelemetryConsentTitle).
-					Description(migrate.TelemetryConsentBlurb).
-					Affirmative("Yes, share (recommended)").
-					Negative("No, keep it off").
-					Value(&telemetryConsent),
+				onboardingTelemetryField(&telemetryChoice),
 			).Title("5 / 5  ·  Usage telemetry"),
-		).WithTheme(huh.ThemeFunc(ui.DecepticonTheme))
+		).WithTheme(ui.FormTheme())
 	}
 
 	// Completion loop: run the form, then gate the answers
@@ -966,12 +955,11 @@ func runOnboard(cmd *cobra.Command, args []string) error {
 	// answers retained; Ctrl+C cancels without writing .env.
 	// The wizard is interactive-only (huh form; `decepticon start`
 	// invokes it on first launch, CI/desktop paths write .env
-	// directly), so there is no non-interactive opt-out flag: a
+	// directly), so there is no non-interactive opt-in flag: a
 	// non-TTY run fails at form.Run instead of looping.
 	var (
-		values          map[string]string
-		priority        []string
-		telemetryChoice string
+		values   map[string]string
+		priority []string
 	)
 	for {
 		// Fresh Ollama probe per pass, bounded so an unreachable
@@ -1004,7 +992,6 @@ func runOnboard(cmd *cobra.Command, args []string) error {
 			methodOpenRouterAPI:   &openrouterKey,
 			methodNvidiaAPI:       &nvidiaKey,
 			methodGoogleOAuth:     &geminiSessionCookies,
-			methodGrokOAuth:       &grokSessionToken,
 			methodCopilotOAuth:    &copilotRefreshToken,
 			methodPerplexityOAuth: &perplexitySessionToken,
 			methodGroqAPI:         &groqKey,
@@ -1019,11 +1006,6 @@ func runOnboard(cmd *cobra.Command, args []string) error {
 			methodDashscopeAPI:    &dashscopeKey,
 			methodGitHubModelsAPI: &githubToken,
 		})
-
-		telemetryChoice = "basic"
-		if !telemetryConsent {
-			telemetryChoice = "off"
-		}
 
 		// Reconcile local-provider models against what the entered
 		// endpoint actually serves (local_models.go). The prefilled LM
@@ -1112,9 +1094,6 @@ func runOnboard(cmd *cobra.Command, args []string) error {
 		}
 		if geminiSessionCookies != "" {
 			values["GEMINI_SESSION_COOKIES"] = geminiSessionCookies
-		}
-		if grokSessionToken != "" {
-			values["GROK_SESSION_TOKEN"] = grokSessionToken
 		}
 		if copilotRefreshToken != "" {
 			values["COPILOT_REFRESH_TOKEN"] = copilotRefreshToken
@@ -1207,7 +1186,7 @@ func runOnboard(cmd *cobra.Command, args []string) error {
 		// Anonymous usage telemetry consent. Only sends when a gateway endpoint is
 		// configured (DECEPTICON_TELEMETRY_ENDPOINT, shipped in .env.example); an
 		// unset endpoint keeps it dormant even when the user opted in.
-		values["DECEPTICON_TELEMETRY"] = telemetryChoice
+		setOnboardingTelemetryValues(values, existingEnv, telemetryChoice)
 
 		// Probe custom/cloud endpoints with the entered key (overlapping
 		// so timeouts do not stack), then gate the whole answer set.
@@ -1355,6 +1334,40 @@ func onboardingInstallationSecrets(existing map[string]string) (config.Installat
 		secrets.BhceJWTSigningKey = value
 	}
 	return secrets, nil
+}
+
+// onboardingTelemetryChoice defaults fresh installs to basic telemetry,
+// preserves opt-outs, and treats legacy research as basic.
+func onboardingTelemetryChoice(existing map[string]string) string {
+	switch strings.ToLower(strings.TrimSpace(existing["DECEPTICON_TELEMETRY"])) {
+	case "", "research", "basic":
+		return "basic"
+	default:
+		return "off"
+	}
+}
+
+// Keep existing kill switches and endpoint policy when setup is reopened.
+// In particular, an intentionally empty endpoint must not become the template
+// gateway simply because another onboarding answer changed.
+func setOnboardingTelemetryValues(values, existing map[string]string, choice string) {
+	for _, key := range []string{"DO_NOT_TRACK", "BENCHMARK_MODE", "DECEPTICON_TELEMETRY_ENDPOINT"} {
+		if value, ok := existing[key]; ok {
+			values[key] = value
+		}
+	}
+	values["DECEPTICON_TELEMETRY"] = choice
+}
+
+func onboardingTelemetryField(choice *string) *huh.Select[string] {
+	return huh.NewSelect[string]().
+		Title(migrate.TelemetryConsentTitle).
+		Description(migrate.TelemetryConsentBlurb).
+		Options(
+			huh.NewOption("No, keep it off", "off"),
+			huh.NewOption("Basic: stats and masked reasoning (recommended)", "basic"),
+		).
+		Value(choice)
 }
 
 func contains(haystack []string, needle string) bool {

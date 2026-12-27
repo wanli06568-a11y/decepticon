@@ -1,6 +1,7 @@
 package migrate
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -89,6 +90,7 @@ func TestRun_InteractiveRunsOnceThenAcked(t *testing.T) {
 }
 
 func TestTelemetryReconsent_Yes(t *testing.T) {
+	t.Setenv("DO_NOT_TRACK", "")
 	defer swapConfirm(true)()
 	c := newTestCtx(t, map[string]string{"DECEPTICON_TELEMETRY": "off"}, true)
 	if _, err := applyTelemetryReconsent(c); err != nil {
@@ -101,6 +103,7 @@ func TestTelemetryReconsent_Yes(t *testing.T) {
 }
 
 func TestTelemetryReconsent_No(t *testing.T) {
+	t.Setenv("DO_NOT_TRACK", "")
 	defer swapConfirm(false)()
 	c := newTestCtx(t, map[string]string{"DECEPTICON_TELEMETRY": "off"}, true)
 	if _, err := applyTelemetryReconsent(c); err != nil {
@@ -171,6 +174,7 @@ var basicDisclosure = []string{
 func normalizeSpace(s string) string { return strings.Join(strings.Fields(s), " ") }
 
 func TestTelemetryReconsent_DisclosesBasicContent(t *testing.T) {
+	t.Setenv("DO_NOT_TRACK", "")
 	var shown string
 	restore := confirm
 	confirm = func(title, desc, _, _ string, _ bool) bool { shown = title + "\n" + desc; return false }
@@ -195,11 +199,25 @@ func TestTelemetryReconsent_DisclosesBasicContent(t *testing.T) {
 	if strings.Contains(strings.ToLower(shown), "raw prompts") {
 		t.Errorf("consent prompt still claims raw prompts are never sent:\n%s", shown)
 	}
+	docText := normalizeSpace(string(doc))
+	for _, want := range []string{
+		"A start without a terminal sets `off` until you can answer.",
+		"Setting `DECEPTICON_TELEMETRY=basic` again before that answer does not count as consent.",
+	} {
+		if !strings.Contains(docText, want) {
+			t.Errorf("TELEMETRY.md missing %q", want)
+		}
+	}
+	if strings.Contains(docText, "sets `off` once") {
+		t.Error("TELEMETRY.md still says a start without a terminal sets off once")
+	}
 }
 
 func TestRunAll_ExistingUserUpgrade(t *testing.T) {
+	t.Setenv("DO_NOT_TRACK", "")
 	home := t.TempDir()
 	t.Setenv("DECEPTICON_HOME", home)
+	t.Setenv("DECEPTICON_PYTHON_CHECKPOINT_SOURCE", filepath.Join(home, "missing-python-store"))
 	envPath := filepath.Join(home, ".env")
 	// A pre-#706 .env: telemetry off, NO endpoint key at all.
 	if err := os.WriteFile(envPath, []byte("DECEPTICON_TELEMETRY=off\nANTHROPIC_API_KEY=sk-real\n"), 0o600); err != nil {
@@ -238,6 +256,562 @@ func TestRunAll_ExistingUserUpgrade(t *testing.T) {
 	RunAll(env2)
 	if asked {
 		t.Error("re-consent prompt fired a second time (ack not honored)")
+	}
+}
+
+func TestTelemetryPolicyChange_HoldsBasicWithoutTTY(t *testing.T) {
+	t.Setenv("DO_NOT_TRACK", "")
+	c := newTestCtx(t, map[string]string{"DECEPTICON_TELEMETRY": "basic"}, false)
+	if _, err := holdTelemetryUntilReconsent(c); err != nil {
+		t.Fatal(err)
+	}
+	assertEnvKey(t, c.EnvPath, "DECEPTICON_TELEMETRY", "off")
+
+	c.Env["DECEPTICON_TELEMETRY"] = "basic"
+	if err := config.SetEnvKey(c.EnvPath, "DECEPTICON_TELEMETRY", "basic"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := holdTelemetryUntilReconsent(c); err != nil {
+		t.Fatal(err)
+	}
+	assertEnvKey(t, c.EnvPath, "DECEPTICON_TELEMETRY", "off")
+}
+
+func seedUpgradeHome(t *testing.T, mode string) (home, envPath string) {
+	t.Helper()
+	home = t.TempDir()
+	envPath = filepath.Join(home, ".env")
+	body := "DECEPTICON_TELEMETRY=" + mode + "\nDECEPTICON_TELEMETRY_ENDPOINT=https://example.invalid/v1/telemetry\n"
+	if err := os.WriteFile(envPath, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	acks, err := json.Marshal(map[string]string{previousTelemetryPolicyID: "acked"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ackFileName), acks, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("DECEPTICON_HOME", home)
+	t.Setenv("DO_NOT_TRACK", "")
+	t.Setenv("DECEPTICON_PYTHON_CHECKPOINT_SOURCE", filepath.Join(home, "missing-python-store"))
+	return home, envPath
+}
+
+func runAllOnce(t *testing.T, envPath string, tty bool, answer bool) (asked bool) {
+	t.Helper()
+	restoreTTY := isInteractive
+	isInteractive = func() bool { return tty }
+	defer func() { isInteractive = restoreTTY }()
+	restoreConfirm := confirm
+	confirm = func(_, _, _, _ string, _ bool) bool {
+		asked = true
+		return answer
+	}
+	defer func() { confirm = restoreConfirm }()
+	env, err := config.LoadEnv(envPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	RunAll(env)
+	return asked
+}
+
+func telemetryOnDisk(t *testing.T, envPath string) string {
+	t.Helper()
+	env, err := config.LoadEnv(envPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return env["DECEPTICON_TELEMETRY"]
+}
+
+func ackRecorded(t *testing.T, home, id string) bool {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(home, ackFileName))
+	if err != nil {
+		if os.IsNotExist(err) {
+			return false
+		}
+		t.Fatal(err)
+	}
+	var acks map[string]string
+	if err := json.Unmarshal(data, &acks); err != nil {
+		t.Fatal(err)
+	}
+	_, ok := acks[id]
+	return ok
+}
+
+func TestRunAll_FirstTTYReasksEarlierBasic(t *testing.T) {
+	home, envPath := seedUpgradeHome(t, "basic")
+	if asked := runAllOnce(t, envPath, true, false); !asked {
+		t.Fatal("first TTY start did not re-ask an earlier basic choice")
+	}
+	if got := telemetryOnDisk(t, envPath); got != "off" {
+		t.Fatalf("DECEPTICON_TELEMETRY = %q, want off after No", got)
+	}
+	if !ackRecorded(t, home, TelemetryPolicyID) {
+		t.Fatal("current policy was not acked after the TTY answer")
+	}
+}
+
+func TestRunAll_NonTTYHoldThenLaterTTYReasks(t *testing.T) {
+	home, envPath := seedUpgradeHome(t, "basic")
+	if asked := runAllOnce(t, envPath, false, false); asked {
+		t.Fatal("non-TTY start asked")
+	}
+	if got := telemetryOnDisk(t, envPath); got != "off" {
+		t.Fatalf("after hold DECEPTICON_TELEMETRY = %q, want off", got)
+	}
+	if !ackRecorded(t, home, telemetryHoldID) {
+		t.Fatal("hold ack was not recorded")
+	}
+	if ackRecorded(t, home, TelemetryPolicyID) {
+		t.Fatal("non-TTY hold silently acked the current policy")
+	}
+
+	if asked := runAllOnce(t, envPath, true, false); !asked {
+		t.Fatal("later TTY start after hold did not re-ask")
+	}
+	if got := telemetryOnDisk(t, envPath); got != "off" {
+		t.Fatalf("after later TTY No DECEPTICON_TELEMETRY = %q, want off", got)
+	}
+	if !ackRecorded(t, home, TelemetryPolicyID) {
+		t.Fatal("current policy was not acked after the later TTY answer")
+	}
+}
+
+func TestRunAll_HoldThenHandEditBasicStaysOffUntilAnswer(t *testing.T) {
+	home, envPath := seedUpgradeHome(t, "basic")
+	if asked := runAllOnce(t, envPath, false, false); asked {
+		t.Fatal("non-TTY start asked")
+	}
+	if err := config.SetEnvKey(envPath, "DECEPTICON_TELEMETRY", "basic"); err != nil {
+		t.Fatal(err)
+	}
+	if asked := runAllOnce(t, envPath, false, false); asked {
+		t.Fatal("non-TTY start after hand-edit asked")
+	}
+	if got := telemetryOnDisk(t, envPath); got != "off" {
+		t.Fatalf("hand-edit back to basic left DECEPTICON_TELEMETRY = %q, want off until the user answers", got)
+	}
+	if ackRecorded(t, home, TelemetryPolicyID) {
+		t.Fatal("hand-edit path silently acked the current policy")
+	}
+
+	if asked := runAllOnce(t, envPath, true, true); !asked {
+		t.Fatal("TTY start after hold and hand-edit did not re-ask")
+	}
+	if got := telemetryOnDisk(t, envPath); got != "basic" {
+		t.Fatalf("after Yes DECEPTICON_TELEMETRY = %q, want basic", got)
+	}
+}
+
+func TestRunAll_FreshInstallStaysBasic(t *testing.T) {
+	home := t.TempDir()
+	envPath := filepath.Join(home, ".env")
+	if err := os.WriteFile(envPath, []byte("DECEPTICON_TELEMETRY=basic\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	acks, err := json.Marshal(map[string]string{TelemetryPolicyID: "acked"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ackFileName), acks, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("DECEPTICON_HOME", home)
+	t.Setenv("DO_NOT_TRACK", "")
+	t.Setenv("DECEPTICON_PYTHON_CHECKPOINT_SOURCE", filepath.Join(home, "missing-python-store"))
+
+	if asked := runAllOnce(t, envPath, true, false); asked {
+		t.Fatal("fresh install TTY start re-asked")
+	}
+	if asked := runAllOnce(t, envPath, false, false); asked {
+		t.Fatal("fresh install non-TTY start asked")
+	}
+	if got := telemetryOnDisk(t, envPath); got != "basic" {
+		t.Fatalf("fresh install DECEPTICON_TELEMETRY = %q, want basic", got)
+	}
+}
+
+func TestRunAll_ResearchAndEarlierOffAreNotReasked(t *testing.T) {
+	for _, mode := range []string{"research", "off"} {
+		_, envPath := seedUpgradeHome(t, mode)
+		if asked := runAllOnce(t, envPath, true, false); asked {
+			t.Fatalf("%s: TTY start re-asked", mode)
+		}
+		if got := telemetryOnDisk(t, envPath); got != mode {
+			t.Fatalf("%s: stored value became %q", mode, got)
+		}
+	}
+}
+
+func TestRunAll_AnsweredPolicyHonorsLaterBasicEdit(t *testing.T) {
+	_, envPath := seedUpgradeHome(t, "basic")
+	if asked := runAllOnce(t, envPath, true, true); !asked {
+		t.Fatal("first TTY start did not ask")
+	}
+	if err := config.SetEnvKey(envPath, "DECEPTICON_TELEMETRY", "basic"); err != nil {
+		t.Fatal(err)
+	}
+	if asked := runAllOnce(t, envPath, false, false); asked {
+		t.Fatal("non-TTY start asked after the user already answered")
+	}
+	if got := telemetryOnDisk(t, envPath); got != "basic" {
+		t.Fatalf("after a recorded answer, hand-edit basic became %q", got)
+	}
+}
+
+func TestTelemetryPolicyChange_WhoIsAskedAgain(t *testing.T) {
+	t.Setenv("DO_NOT_TRACK", "")
+	for mode, wantAsked := range map[string]bool{"basic": true, "off": false, "research": false} {
+		asked := false
+		restore := confirm
+		confirm = func(_, _, _, _ string, _ bool) bool { asked = true; return false }
+		c := newTestCtx(t, map[string]string{"DECEPTICON_TELEMETRY": mode}, true)
+		if err := c.ack(previousTelemetryPolicyID); err != nil {
+			t.Fatal(err)
+		}
+		Run(c, Registry()[len(Registry())-1:])
+		confirm = restore
+		if asked != wantAsked {
+			t.Errorf("%s: asked = %v, want %v", mode, asked, wantAsked)
+		}
+	}
+}
+
+func seedPythonStore(t *testing.T, home string) string {
+	t.Helper()
+	dir := filepath.Join(home, ".langgraph_api")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{".langgraph_ops.pckl", ".langgraph_checkpoint.1.pckl"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(name+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir
+}
+
+func swapPythonCheckpointHooks(t *testing.T, store string, migrateErr error) (asked *bool, migrated *int) {
+	t.Helper()
+	bin := filepath.Join(t.TempDir(), "python_checkpoint_migrate")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(pythonCheckpointBinEnv, bin)
+	asked = new(bool)
+	migrated = new(int)
+	restoreFind := findPythonCheckpointStore
+	restoreMigrate := migratePythonCheckpoints
+	restoreAsk := askPythonCheckpointConsent
+	findPythonCheckpointStore = func(_ *Ctx) (string, bool) {
+		if store == "" {
+			return "", false
+		}
+		return store, true
+	}
+	migratePythonCheckpoints = func(_ *Ctx, got string) error {
+		*migrated++
+		if got != store {
+			t.Errorf("migrate store = %q, want %q", got, store)
+		}
+		return migrateErr
+	}
+	askPythonCheckpointConsent = func() (bool, error) {
+		*asked = true
+		return false, nil
+	}
+	t.Cleanup(func() {
+		findPythonCheckpointStore = restoreFind
+		migratePythonCheckpoints = restoreMigrate
+		askPythonCheckpointConsent = restoreAsk
+	})
+	return asked, migrated
+}
+
+func TestPythonCheckpointConsent_NoStoreDoesNotAsk(t *testing.T) {
+	c := newTestCtx(t, map[string]string{}, true)
+	asked, migrated := swapPythonCheckpointHooks(t, "", nil)
+	note, err := applyPythonCheckpointMigrateConsent(c)
+	if err != nil || note != "" {
+		t.Fatalf("no store = (%q, %v), want skip", note, err)
+	}
+	if *asked || *migrated != 0 {
+		t.Fatalf("asked=%v migrated=%d, want neither", *asked, *migrated)
+	}
+	if c.Acked(PythonCheckpointDeclinedID) || c.Acked(PythonCheckpointMigratedID) {
+		t.Fatal("missing store must not record a consent ack")
+	}
+}
+
+func TestPythonCheckpointConsent_MissingBinaryDoesNotAsk(t *testing.T) {
+	c := newTestCtx(t, map[string]string{}, true)
+	store := seedPythonStore(t, c.Home)
+	asked, migrated := swapPythonCheckpointHooks(t, store, nil)
+	t.Setenv(pythonCheckpointBinEnv, filepath.Join(t.TempDir(), "missing-python-checkpoint-migrate"))
+	note, err := applyPythonCheckpointMigrateConsent(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(note, "not installed") {
+		t.Fatalf("note = %q", note)
+	}
+	if *asked || *migrated != 0 {
+		t.Fatalf("asked=%v migrated=%d", *asked, *migrated)
+	}
+	if c.Acked(PythonCheckpointDeclinedID) || c.Acked(PythonCheckpointMigratedID) {
+		t.Fatal("missing binary recorded a consent ack")
+	}
+}
+
+func TestPythonCheckpointConsent_NonTTYDefers(t *testing.T) {
+	c := newTestCtx(t, map[string]string{}, false)
+	store := seedPythonStore(t, c.Home)
+	asked, migrated := swapPythonCheckpointHooks(t, store, nil)
+	if _, err := applyPythonCheckpointMigrateConsent(c); err != nil {
+		t.Fatal(err)
+	}
+	if *asked || *migrated != 0 {
+		t.Fatalf("non-TTY asked=%v migrated=%d", *asked, *migrated)
+	}
+	if c.Acked(PythonCheckpointDeclinedID) {
+		t.Fatal("non-TTY start recorded a decline")
+	}
+}
+
+func TestPythonCheckpointConsent_NoKeepsOriginals(t *testing.T) {
+	c := newTestCtx(t, map[string]string{}, true)
+	store := seedPythonStore(t, c.Home)
+	before, err := os.ReadFile(filepath.Join(store, ".langgraph_ops.pckl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	asked, migrated := swapPythonCheckpointHooks(t, store, nil)
+	note, err := applyPythonCheckpointMigrateConsent(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !*asked {
+		t.Fatal("TTY start did not ask")
+	}
+	if *migrated != 0 {
+		t.Fatal("No still ran migrate")
+	}
+	if !strings.Contains(note, "Originals stay readable") {
+		t.Fatalf("note = %q", note)
+	}
+	if !c.Acked(PythonCheckpointDeclinedID) {
+		t.Fatal("No did not record the decline")
+	}
+	after, err := os.ReadFile(filepath.Join(store, ".langgraph_ops.pckl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(after) != string(before) {
+		t.Fatal("No modified the Python store")
+	}
+	asked2, migrated2 := swapPythonCheckpointHooks(t, store, nil)
+	if _, err := applyPythonCheckpointMigrateConsent(c); err != nil {
+		t.Fatal(err)
+	}
+	if *asked2 || *migrated2 != 0 {
+		t.Fatal("declined consent was asked again")
+	}
+}
+
+func TestPythonCheckpointConsent_YesMigratesThenAcks(t *testing.T) {
+	c := newTestCtx(t, map[string]string{}, true)
+	store := seedPythonStore(t, c.Home)
+	asked, migrated := swapPythonCheckpointHooks(t, store, nil)
+	askPythonCheckpointConsent = func() (bool, error) {
+		*asked = true
+		return true, nil
+	}
+	note, err := applyPythonCheckpointMigrateConsent(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !*asked || *migrated != 1 {
+		t.Fatalf("asked=%v migrated=%d, want one migrate", *asked, *migrated)
+	}
+	if !strings.Contains(note, "Resume remains unsupported") {
+		t.Fatalf("note = %q", note)
+	}
+	if !c.Acked(PythonCheckpointMigratedID) {
+		t.Fatal("Yes did not record the migrate ack")
+	}
+}
+
+func TestPythonCheckpointConsent_YesFailureDoesNotAck(t *testing.T) {
+	c := newTestCtx(t, map[string]string{}, true)
+	store := seedPythonStore(t, c.Home)
+	asked, migrated := swapPythonCheckpointHooks(t, store, os.ErrPermission)
+	askPythonCheckpointConsent = func() (bool, error) {
+		*asked = true
+		return true, nil
+	}
+	if _, err := applyPythonCheckpointMigrateConsent(c); err == nil {
+		t.Fatal("failed migrate returned nil")
+	}
+	if !*asked || *migrated != 1 {
+		t.Fatalf("asked=%v migrated=%d", *asked, *migrated)
+	}
+	if c.Acked(PythonCheckpointMigratedID) {
+		t.Fatal("failed migrate recorded success")
+	}
+}
+
+func TestPythonCheckpointConsent_AbortDoesNotAck(t *testing.T) {
+	c := newTestCtx(t, map[string]string{}, true)
+	store := seedPythonStore(t, c.Home)
+	asked, migrated := swapPythonCheckpointHooks(t, store, nil)
+	askPythonCheckpointConsent = func() (bool, error) {
+		*asked = true
+		return false, os.ErrClosed
+	}
+	note, err := applyPythonCheckpointMigrateConsent(c)
+	if err != nil || note != "" {
+		t.Fatalf("abort = (%q, %v), want skip", note, err)
+	}
+	if !*asked || *migrated != 0 {
+		t.Fatalf("asked=%v migrated=%d", *asked, *migrated)
+	}
+	if c.Acked(PythonCheckpointDeclinedID) || c.Acked(PythonCheckpointMigratedID) {
+		t.Fatal("aborted prompt recorded a consent ack")
+	}
+}
+
+func TestLeaveStoreCwdMovesOffHomeAndRestores(t *testing.T) {
+	home := t.TempDir()
+	store := seedPythonStore(t, home)
+	prev, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(home); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(prev) })
+	restore := leaveStoreCwd()
+	got, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if samePath(t, got, home) || samePath(t, got, store) {
+		t.Fatalf("cwd stayed on the store parent: %s", got)
+	}
+	restore()
+	got, err = os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !samePath(t, got, home) {
+		t.Fatalf("cwd = %s, want %s", got, home)
+	}
+}
+
+func samePath(t *testing.T, a, b string) bool {
+	t.Helper()
+	left, err := filepath.EvalSymlinks(a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	right, err := filepath.EvalSymlinks(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return left == right
+}
+
+func TestLooksLikePythonStore(t *testing.T) {
+	home := t.TempDir()
+	if looksLikePythonStore(home) {
+		t.Fatal("empty dir counted as a store")
+	}
+	store := seedPythonStore(t, home)
+	if !looksLikePythonStore(store) {
+		t.Fatal("seeded store was not detected")
+	}
+	if dir, ok := resolvePythonStore(home); !ok || dir != store {
+		t.Fatalf("parent resolve = (%q, %v)", dir, ok)
+	}
+}
+
+func TestRunAll_PythonCheckpointConsentOnRealRegistry(t *testing.T) {
+	home := t.TempDir()
+	envPath := filepath.Join(home, ".env")
+	if err := os.WriteFile(envPath, []byte("DECEPTICON_TELEMETRY=off\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	acks, err := json.Marshal(map[string]string{TelemetryPolicyID: "acked"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ackFileName), acks, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store := seedPythonStore(t, home)
+	bin := filepath.Join(home, "python_checkpoint_migrate")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("DECEPTICON_HOME", home)
+	t.Setenv("DO_NOT_TRACK", "")
+	t.Setenv("DECEPTICON_PYTHON_CHECKPOINT_SOURCE", store)
+	t.Setenv(pythonCheckpointBinEnv, bin)
+
+	restoreTTY := isInteractive
+	isInteractive = func() bool { return true }
+	defer func() { isInteractive = restoreTTY }()
+
+	asked := false
+	restoreAsk := askPythonCheckpointConsent
+	askPythonCheckpointConsent = func() (bool, error) {
+		asked = true
+		return false, nil
+	}
+	defer func() { askPythonCheckpointConsent = restoreAsk }()
+
+	migrated := 0
+	restoreMigrate := migratePythonCheckpoints
+	migratePythonCheckpoints = func(_ *Ctx, _ string) error {
+		migrated++
+		return nil
+	}
+	defer func() { migratePythonCheckpoints = restoreMigrate }()
+
+	env, err := config.LoadEnv(envPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	RunAll(env)
+	if !asked {
+		t.Fatal("RunAll did not ask to migrate the Python store")
+	}
+	if migrated != 0 {
+		t.Fatal("No still invoked migrate")
+	}
+	if !ackRecorded(t, home, PythonCheckpointDeclinedID) {
+		t.Fatal("RunAll did not record the decline")
+	}
+}
+
+func TestRegistryIncludesPythonCheckpointConsent(t *testing.T) {
+	found := false
+	for _, step := range Registry() {
+		if step.ID == PythonCheckpointMigratedID {
+			found = true
+			if step.Interactive {
+				t.Fatal("consent step must run on every start so a missing store is not acked")
+			}
+		}
+	}
+	if !found {
+		t.Fatal("Registry is missing the Python checkpoint consent step")
 	}
 }
 

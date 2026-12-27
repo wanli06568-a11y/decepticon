@@ -1,25 +1,25 @@
 import { Fragment, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { CompanionAvatar } from "./companion-avatar";
+import { useAtmosphereChrome } from "./atmosphere-chrome";
+import { ComposerExecutionMode } from "./composer-execution-mode";
+import { ComposerModelPicker } from "./composer-model-picker";
+import { AtmosphereSwitch } from "./atmosphere-switch";
+import { loadHabitatAtmosphere, saveHabitatAtmosphere, useHabitatPhase, type AtmospherePhase, type HabitatAtmosphere } from "./backdrop";
+import { WelcomeSkink } from "./welcome-skink";
+import { WelcomeMessage } from "./welcome-message";
+import { workspaceChrome } from "./workspace-chrome";
 import { DesktopMenubar } from "./desktop-menubar";
 import { GlassNavigation } from "./glass-navigation";
 import { WorkGlassUnderlay } from "./glass/underlay";
 import { nativeMac, nativeWindows, WindowCaption } from "./window-caption";
 import { WorkspaceSurface } from "./workspace-surface";
+import { ChatComposer, useChatDock } from "./chat-workspace";
+import { ArrowLeft, ArrowRight, PanelLeft } from "lucide-react";
+import { IconArrowUp, IconPlus } from "./toolbar-icons";
 import { browserPreview, createWork, executionRecord, firstMessage, intakeStatus, intakeTurn, listWorks, provisionWork, sendTurn, timeline, type ExecutionEvent, type FirstMessage, type IntakeStatus, type IntakeTurn, type Work } from "./work-api";
 
 type Draft = { text: string; sendId?: string };
-type Atmosphere = "day" | "dusk" | "night";
 type Page = "chat" | "settings";
 type HistoryEntry = { selected: string | null; page: Page };
-
-const ATMOSPHERE_KEY = "decepticon-desktop-atmosphere-v1";
-function readAtmosphere(): Atmosphere {
-  try {
-    const saved = localStorage.getItem(ATMOSPHERE_KEY);
-    if (saved === "day" || saved === "dusk" || saved === "night") return saved;
-  } catch { return "day"; }
-  return "day";
-}
 const DRAFT_KEY = "decepticon-desktop-work-drafts-v1";
 const SELECTED_KEY = "decepticon-desktop-selected-work-v1";
 function readDrafts(): Record<string, Draft> {
@@ -72,6 +72,8 @@ export function App() {
   const [runStatus, setRunStatus] = useState<string | null>(null);
   const [status, setStatus] = useState<IntakeStatus | null>(null);
   const [observationError, setObservationError] = useState("");
+  const [historyError, setHistoryError] = useState("");
+  const [executionError, setExecutionError] = useState("");
   const [refreshAttempt, setRefreshAttempt] = useState(0);
   const [drafts, setDrafts] = useState<Record<string, Draft>>(readDrafts);
   const [busy, setBusy] = useState(false);
@@ -81,13 +83,14 @@ export function App() {
   const [error, setError] = useState("");
   const [panel, setPanel] = useState(false);
   const [rail, setRail] = useState(false);
-  const [alertsOpen, setAlertsOpen] = useState(false);
-  const alertsRoot = useRef<HTMLDivElement>(null);
-  const [atmosphere, setAtmosphere] = useState<Atmosphere>(readAtmosphere);
-  function chooseAtmosphere(value: Atmosphere) {
-    setAtmosphere(value);
-    try { localStorage.setItem(ATMOSPHERE_KEY, value); } catch { return; }
+  const [notificationHost, setNotificationHost] = useState<HTMLDivElement | null>(null);
+  const [habitat, setHabitat] = useState<HabitatAtmosphere>(loadHabitatAtmosphere);
+  const atmosphere = useHabitatPhase(habitat);
+  function chooseAtmosphere(value: AtmospherePhase) {
+    setHabitat(value);
+    saveHabitatAtmosphere(value);
   }
+  useAtmosphereChrome(atmosphere);
   const transcript = useRef<HTMLDivElement>(null);
   const content = useRef<HTMLDivElement>(null);
   const dock = useRef<HTMLDivElement>(null);
@@ -96,11 +99,17 @@ export function App() {
   const panelClose = useRef<HTMLButtonElement>(null);
   const conversation = useRef<HTMLElement>(null);
   const selection = useRef(0);
+  const executionRead = useRef<Promise<unknown> | null>(null);
   const active = works.find(work => work.id === selected) ?? null;
   const draftKey = selected ?? "new";
   const draft = drafts[draftKey] ?? { text: "" };
   const canGoBack = history.index > 0;
   const canGoForward = history.index + 1 < history.entries.length;
+  useEffect(() => {
+    void workspaceChrome(true, atmosphere === "night", canGoBack, canGoForward, atmosphere).catch(cause => {
+      setError(message(cause));
+    });
+  }, [atmosphere, canGoBack, canGoForward]);
 
   function updateDraft(value: Draft) {
     setDrafts(previous => {
@@ -121,12 +130,15 @@ export function App() {
 
   function applyHistory(entry: HistoryEntry) {
     selection.current += 1;
+    setRefreshAttempt(value => value + 1);
     setFirst(null);
     setTurns([]);
     setExecution([]);
     setRunStatus(null);
     setStatus(null);
     setObservationError("");
+    setHistoryError("");
+    setExecutionError("");
     setSelected(entry.selected);
     setPage(entry.page);
     setPanel(false);
@@ -140,9 +152,19 @@ export function App() {
 
   function showPage(next: Page) {
     if (page === next) return;
+    selection.current += 1;
+    setRefreshAttempt(value => value + 1);
     setPage(next);
     setPanel(false);
     remember({ selected, page: next });
+  }
+
+  function retryObservation() {
+    selection.current += 1;
+    setObservationError("");
+    setHistoryError("");
+    setExecutionError("");
+    setRefreshAttempt(value => value + 1);
   }
 
   function navigateHistory(offset: -1 | 1) {
@@ -186,13 +208,12 @@ export function App() {
     let cancelled = false;
     const current = () => !cancelled && selection.current === generation;
     if (!selected || page !== "chat") { requestAnimationFrame(() => composer.current?.focus()); return; }
-    void Promise.all([firstMessage(selected), timeline(selected), executionRecord(selected)]).then(([entry, historyTurns, record]) => {
+    void Promise.all([firstMessage(selected), timeline(selected)]).then(([entry, historyTurns]) => {
       if (!current()) return;
       setFirst(entry);
       setTurns(previous => mergeTurns(previous.filter(turn => turn.work_id === selected), historyTurns));
-      setExecution(record.events);
-      setRunStatus(record.status);
-    }).catch(cause => { if (current()) setObservationError(message(cause)); });
+      setHistoryError("");
+    }).catch(cause => { if (current()) setHistoryError(message(cause)); });
     void intakeStatus().then(readiness => {
       if (current()) setStatus(readiness);
     }).catch(cause => { if (current()) setObservationError(message(cause)); });
@@ -200,7 +221,7 @@ export function App() {
   }, [selected, page, refreshAttempt]);
 
   useEffect(() => {
-    if (!selected || !first || observationError || status?.configured !== true) return;
+    if (!selected || page !== "chat" || !first || observationError || historyError || status?.configured !== true) return;
     const unresolved = turns.filter(turn => turn.state === "pending" || turn.state === "running");
     if (!unresolved.length) return;
     const generation = selection.current;
@@ -214,45 +235,45 @@ export function App() {
         setObservationError("");
       } catch (cause) {
         if (!cancelled && selection.current === generation) setObservationError(message(cause));
+        return;
       }
       if (!cancelled) timer = setTimeout(refresh, 1500);
     };
     timer = setTimeout(refresh, 1500);
     return () => { cancelled = true; clearTimeout(timer); };
-  }, [selected, first, turns, status?.configured, observationError, refreshAttempt]);
+  }, [selected, page, first, turns, status?.configured, observationError, historyError, refreshAttempt]);
 
   useEffect(() => {
     if (!selected || page !== "chat") return;
     const generation = selection.current;
     let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     const refresh = async () => {
+      // A selection change or retry invalidates the old result, but does not
+      // start another native read until that request has settled.
+      if (executionRead.current) await executionRead.current.catch(() => {});
+      if (cancelled || selection.current !== generation) return;
+      const request = executionRecord(selected);
+      executionRead.current = request;
       try {
-        const record = await executionRecord(selected);
+        const record = await request;
         if (cancelled || selection.current !== generation) return;
         setExecution(record.events);
         setRunStatus(record.status);
+        setExecutionError("");
       } catch (cause) {
-        if (!cancelled && selection.current === generation) setObservationError(message(cause));
+        if (!cancelled && selection.current === generation) setExecutionError(message(cause));
+        return;
+      } finally {
+        executionRead.current = null;
       }
+      timer = setTimeout(() => { void refresh(); }, 1500);
     };
-    const timer = setInterval(() => { void refresh(); }, 1500);
     void refresh();
-    return () => { cancelled = true; clearInterval(timer); };
+    return () => { cancelled = true; clearTimeout(timer); };
   }, [selected, page, refreshAttempt]);
 
-  useLayoutEffect(() => {
-    const view = transcript.current, body = content.current, bottom = dock.current;
-    if (!view || !body || !bottom) return;
-    const update = () => {
-      view.style.setProperty("--dock-height", `${bottom.offsetHeight}px`);
-      if (pinned.current) view.scrollTop = view.scrollHeight;
-    };
-    update();
-    const observer = new ResizeObserver(update);
-    observer.observe(body);
-    observer.observe(bottom);
-    return () => observer.disconnect();
-  }, [selected, page]);
+  useChatDock(page === "chat", transcript, content, dock, pinned);
 
   useLayoutEffect(() => {
     const input = composer.current;
@@ -275,19 +296,6 @@ export function App() {
     return () => { cancelAnimationFrame(frame); observer.disconnect(); };
   }, [draft.text, selected, page]);
 
-  useEffect(() => {
-    if (!alertsOpen) return;
-    const close = (event: MouseEvent) => {
-      if (!alertsRoot.current?.contains(event.target as Node)) setAlertsOpen(false);
-    };
-    const escape = (event: KeyboardEvent) => { if (event.key === "Escape") setAlertsOpen(false); };
-    window.addEventListener("mousedown", close);
-    window.addEventListener("keydown", escape);
-    return () => {
-      window.removeEventListener("mousedown", close);
-      window.removeEventListener("keydown", escape);
-    };
-  }, [alertsOpen]);
   useEffect(() => {
     if (!panel) return;
     const escape = (event: KeyboardEvent) => { if (event.key === "Escape") closePanel(); };
@@ -337,19 +345,24 @@ export function App() {
     }
   }
 
-  const presence = !active ? "Waiting for you" : browserPreview ? "Saved in this tab" : observationError ? "Needs attention" : status?.configured === false ? "Intake unavailable" : turns.some(turn => turn.state === "pending" || turn.state === "running") ? "Preparing a reply" : stateLabel(active);
+  const presence = !active ? "Waiting for you" : browserPreview ? "Saved in this tab" : observationError || historyError || executionError ? "Needs attention" : status?.configured === false ? "Intake unavailable" : turns.some(turn => turn.state === "pending" || turn.state === "running") ? "Preparing a reply" : stateLabel(active);
   const chatCurrent = page === "chat" && selected === null ? "page" : undefined;
 
-  return <div className="desktop-companion" data-atmosphere={atmosphere} data-backdrop="habitat" data-native-mac={nativeMac || undefined}>
-    <div className="desktop-habitat-layer" aria-hidden="true" />
-    <header className="desktop-toolbar" data-custom-caption={nativeWindows} data-overlay-titlebar={nativeMac} aria-label="Workspace navigation">
-      <div className="desktop-toolbar-leading" role="group" aria-label="Workspace controls">
-        <button type="button" aria-label="Back" disabled={!canGoBack} onClick={() => navigateHistory(-1)}>←</button>
-        <button type="button" aria-label="Forward" disabled={!canGoForward} onClick={() => navigateHistory(1)}>→</button>
+  return <div className="desktop-companion" data-shell-release="manul-parity" data-atmosphere={atmosphere} data-habitat-phase={atmosphere} data-backdrop="habitat">
+    <div className="desktop-habitat-layer" aria-hidden="true">
+      <div className="desktop-habitat-tone" data-habitat-phase="day" />
+      <div className="desktop-habitat-tone" data-habitat-phase="dusk" />
+      <div className="desktop-habitat-tone" data-habitat-phase="night" />
+    </div>
+    <header className="desktop-toolbar" data-custom-caption={nativeWindows || nativeMac} data-overlay-titlebar={nativeMac || undefined} aria-label="Workspace navigation">
+      <div className="desktop-toolbar-glass" role="group" aria-label="Workspace controls">
+        <WorkGlassUnderlay radius={17} surface="control" />
+        <button type="button" aria-label="Go back" disabled={!canGoBack} onClick={() => navigateHistory(-1)}><ArrowLeft /></button>
+        <button type="button" aria-label="Go forward" disabled={!canGoForward} onClick={() => navigateHistory(1)}><ArrowRight /></button>
         <button type="button" className="sidebar-toggle" aria-label={rail ? "Collapse sidebar" : "Expand sidebar"} aria-expanded={rail} aria-controls="desktop-navigation" onClick={() => setRail(!rail)}>
-          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true"><rect x="3.5" y="5" width="17" height="14" rx="2.2" /><path d="M9 5v14" /></svg>
+          <PanelLeft />
         </button>
-        <DesktopMenubar
+        {nativeWindows ? <DesktopMenubar
           onNewEngagement={() => { selectWork(null); showPage("chat"); setError(""); }}
           onSettings={() => showPage("settings")}
           onToggleRail={() => setRail(value => !value)}
@@ -359,34 +372,33 @@ export function App() {
           onForward={() => navigateHistory(1)}
           canGoBack={canGoBack}
           canGoForward={canGoForward}
-        />
+        /> : null}
       </div>
-      <div className="desktop-titlebar-drag" data-tauri-drag-region={nativeWindows || nativeMac ? true : undefined} aria-hidden="true" />
-      <div className="desktop-alerts" ref={alertsRoot}>
-        <button type="button" aria-label="Alerts" aria-expanded={alertsOpen} aria-haspopup="dialog" onClick={() => setAlertsOpen(value => !value)}>
-          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true"><path d="M6 9a6 6 0 1 1 12 0c0 4 1.5 5.5 1.5 5.5H4.5S6 13 6 9Z" /><path d="M10 18.5a2 2 0 0 0 4 0" /></svg>
-        </button>
-        {alertsOpen && <div className="desktop-alerts-menu" role="dialog" aria-label="Alerts">No alerts on this device.</div>}
-      </div>
-      {nativeWindows ? <WindowCaption onError={setError} /> : null}
+      {nativeWindows || nativeMac ? <>
+        <div className="desktop-titlebar-drag" data-tauri-drag-region={nativeWindows || nativeMac ? true : undefined} aria-hidden="true" />
+        {nativeWindows ? <WindowCaption notificationRef={setNotificationHost} onError={setError} /> : <div className="desktop-toolbar-glass desktop-titlebar-notifications" ref={setNotificationHost} />}
+      </> : <div className="desktop-toolbar-glass desktop-titlebar-notifications" ref={setNotificationHost} />}
     </header>
     <div className="desktop-layout">
       <nav className="desktop-rail" data-expanded={rail} aria-label="Engagement navigation">
         <div className="desktop-brand-row">
-          <button type="button" aria-label="Open Decepticon chat" aria-current={page === "chat" ? "page" : undefined} onClick={() => { showPage("chat"); conversation.current?.focus(); }}>
-            <span className="desktop-brand-compact" aria-hidden="true">D</span>
-            <span className="desktop-brand-reveal">Decepticon</span>
+          <button type="button" className="desktop-rail-home-button" aria-label="Open Decepticon chat"
+            aria-current={page === "chat" ? "page" : undefined} onClick={() => { showPage("chat"); setError(""); conversation.current?.focus(); }}>
+            <span className="desktop-rail-home-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.8"><path d="M4 11.5 12 5l8 6.5V19a1 1 0 0 1-1 1h-5v-6H10v6H5a1 1 0 0 1-1-1z" /></svg>
+            </span>
+            <span className="desktop-brand-reveal">Home</span>
           </button>
         </div>
         <GlassNavigation className="desktop-navigation" id="desktop-navigation" current={page === "settings" ? "settings" : selected ?? "new"}>
-          <button type="button" aria-current={chatCurrent} aria-label="New engagement" title="New engagement" onClick={() => { selectWork(null); setError(""); }}><span className="rail-glyph" aria-hidden="true"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.8"><path d="M12 5v14M5 12h14" /></svg></span><span>New engagement</span></button>
-          <button type="button" aria-current={page === "settings" ? "page" : undefined} aria-label="Settings" title="Settings" onClick={() => showPage("settings")}><span className="rail-glyph" aria-hidden="true"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.7"><circle cx="12" cy="12" r="3.2" /><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9c.3.6.9 1 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z" /></svg></span><span>Settings</span></button>
+          <button type="button" aria-current={chatCurrent} aria-label="New engagement" title="New engagement" onClick={() => { selectWork(null); setError(""); }}><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg><span aria-hidden="true">New engagement</span></button>
+          <button type="button" aria-current={page === "settings" ? "page" : undefined} aria-label="Settings" title="Settings" onClick={() => showPage("settings")}><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true"><circle cx="12" cy="12" r="3.2" /><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9c.3.6.9 1 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z" /></svg><span aria-hidden="true">Settings</span></button>
         </GlassNavigation>
         <div className="rail-rule" />
         {rail && <span className="rail-heading">Engagements</span>}
         <nav className="rail-works" aria-label="Engagements">{works.map(work => <button key={work.id} type="button" className="rail-work" data-state={work.state} aria-current={page === "chat" && selected === work.id ? "page" : undefined} title={work.title} onClick={() => { selectWork(work.id); setError(""); }}><span className="rail-dot" /><span>{work.title}</span></button>)}</nav>
-        <div className="desktop-rail-atmosphere" role="radiogroup" aria-label="Atmosphere">
-          {(["day", "dusk", "night"] as const).map(value => <button key={value} type="button" role="radio" aria-checked={atmosphere === value} aria-label={`${value} atmosphere`} title={value} onClick={() => chooseAtmosphere(value)}><span className={`atmosphere-icon ${value}`} aria-hidden="true">{value === "day" ? "☀" : value === "dusk" ? "☁" : "☾"}</span></button>)}
+        <div className="desktop-rail-atmosphere">
+          <AtmosphereSwitch phase={atmosphere} onChange={chooseAtmosphere} />
         </div>
       </nav>
       <WorkspaceSurface panel={panel && page === "chat"}>
@@ -401,40 +413,51 @@ export function App() {
         </section> : <>
           <div className="desktop-chat-pane">
             <header className="desktop-bar">
-              <div className="desktop-identity">
-                <div className="identity-mascot">
-                  <button type="button" className="identity-back" aria-label="Back" disabled={!canGoBack} onClick={() => navigateHistory(-1)}>‹</button>
-                  <CompanionAvatar size={168} label="Decepticon" />
+              <div className="desktop-identity desktop-companion-selector" data-glass-contact="decepticon">
+                {canGoBack && active ? <button type="button" className="identity-back" aria-label="Back" onClick={() => navigateHistory(-1)}>‹</button> : null}
+                <div className="desktop-companion-slots">
+                  <WelcomeSkink size={168} />
                 </div>
-                {!active && <div className="welcome-card"><p>What would you like to assess? Tell Decepticon about an authorized engagement. Your first message creates local work.</p></div>}
-                <div className="desktop-identity-labels" data-paw-rest="">
+                <div className="desktop-identity-labels" data-paw-rest>
+                  <WorkGlassUnderlay radius={22} surface="control" />
                   <span className="desktop-identity-name">Decepticon</span>
                   <span className="desktop-presence sr-only" role="status">{presence}</span>
                 </div>
               </div>
             </header>
-            <section ref={conversation} className="desktop-conversation" tabIndex={-1} aria-label="Decepticon engagement conversation">
+            <section ref={conversation} className="desktop-conversation" data-workspace-page="chat" tabIndex={-1} aria-label="Decepticon engagement conversation">
               <h1 className="sr-only">{active?.title ?? "New engagement"}</h1>
+              <div className="desktop-chat" data-dock="true">
               {browserPreview && <div className="preview-notice">Browser preview. Works here stay in this tab and are not sent to the native service.</div>}
               <div ref={transcript} className="desktop-transcript" role="log" tabIndex={0} aria-live="polite" onScroll={event => { const node = event.currentTarget; pinned.current = node.scrollHeight - node.scrollTop - node.clientHeight < 8; }}>
                 <div ref={content} className="transcript-content">
+                  {!active && <WelcomeMessage />}
                   {first && <div className="bubble-row user"><div className="bubble">{first.content}</div></div>}
                   {turns.map(turn => <Fragment key={turn.id}>{turn.request_id !== first?.request_id && <div className="bubble-row user"><div className="bubble">{turn.user_content}</div></div>}{turn.assistant_content && <div className="bubble-row assistant"><div className="bubble">{turn.assistant_content}</div></div>}</Fragment>)}
                   {execution.map(event => <div key={event.sequence} className="bubble-row assistant"><div className="bubble">{executionText(event)}</div></div>)}
                   {runStatus && <div className="pending-note">Run {runStatus}</div>}
-                  {active && <div className="pending-note"><span className="pending-dot" />{browserPreview ? "Browser preview saves messages in this tab. AI intake is unavailable here." : turns.some(turn => turn.state === "uncertain" || turn.state === "blocked") ? "Intake needs review before continuing." : observationError ? <>Could not refresh intake. <button type="button" onClick={() => { setObservationError(""); setRefreshAttempt(value => value + 1); }}>Retry</button></> : status === null ? "Checking AI intake readiness…" : status.configured === false ? "AI intake is unavailable. Messages remain saved on this device." : turns.some(turn => turn.state === "pending" || turn.state === "running") ? "Decepticon is preparing a reply." : "AI intake is ready."}</div>}
+                  {historyError && <p role="alert" className="error">Could not read saved history. {historyError} <button type="button" onClick={retryObservation}>Retry</button></p>}
+                  {executionError && <p role="alert" className="error">Could not refresh execution. {executionError} <button type="button" onClick={retryObservation}>Retry</button></p>}
+                  {observationError && <p role="alert" className="error">Could not refresh intake. {observationError} <button type="button" onClick={retryObservation}>Retry</button></p>}
+                  {active && !observationError && !historyError && <div className="pending-note"><span className="pending-dot" />{browserPreview ? "Browser preview saves messages in this tab. AI intake is unavailable here." : turns.some(turn => turn.state === "uncertain" || turn.state === "blocked") ? "Intake needs review before continuing." : status === null ? "Checking AI intake readiness…" : status.configured === false ? "AI intake is unavailable. Messages remain saved on this device." : turns.some(turn => turn.state === "pending" || turn.state === "running") ? "Decepticon is preparing a reply." : "AI intake is ready."}</div>}
                 </div>
               </div>
-              <div ref={dock} className="composer-dock">
-                <form className="composer" onSubmit={event => { event.preventDefault(); void send(); }}>
-                  <WorkGlassUnderlay />
-                  <textarea ref={composer} aria-label="Message Decepticon" placeholder="Message Decepticon…" rows={2} value={draft.text} onChange={event => updateDraft({ text: event.target.value })} onKeyDown={event => { if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); event.currentTarget.form?.requestSubmit(); } }} />
-                  <div className="composer-bottom">
-                    <button type="button" className="composer-plus" aria-label="Focus message" onClick={() => composer.current?.focus()}>+</button>
-                    <button type="submit" aria-label="Send message" disabled={!draft.text.trim() || busy || loading || loadFailed}>↑</button>
-                  </div>
-                </form>
+              <div ref={dock} className="desktop-chat-dock">
+                <ChatComposer desktop onSend={() => void send()} input={
+                  <textarea ref={composer} data-slot="input-group-control" aria-label="Message Decepticon" placeholder="Message Decepticon…" rows={1} value={draft.text} onChange={event => updateDraft({ text: event.target.value })} onKeyDown={event => { if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); event.currentTarget.form?.requestSubmit(); } }} />
+                }>
+                  <button type="button" className="desktop-composer-icon" aria-label="Focus message" onClick={() => composer.current?.focus()}><IconPlus /></button>
+                  <ComposerExecutionMode />
+                  <ComposerModelPicker
+                    disabled={busy || loading || loadFailed}
+                    configured={status?.configured ?? null}
+                    onOpenSettings={() => showPage("settings")}
+                  />
+                  <span className="desktop-composer-space" aria-hidden="true" />
+                  <button type="submit" className="desktop-composer-action" data-action="send" aria-label="Send message" disabled={!draft.text.trim() || busy || loading || loadFailed}><IconArrowUp /></button>
+                </ChatComposer>
                 {error && <p role="alert" className="error">{error}{loadFailed && <button type="button" onClick={() => { setLoading(true); setError(""); setLoadAttempt(value => value + 1); }}>Retry loading works</button>}</p>}
+              </div>
               </div>
             </section>
           </div>

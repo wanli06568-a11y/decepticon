@@ -21,12 +21,16 @@ Decepticon combines stable specialist capabilities with selected business workfl
 - `finding_verifier` independently adjudicates findings using reproduction and
   equivalent negative controls. `finding_reporter` writes the canonical report
   after verification; it has no shell tool.
-- Blue mode selects the external AutoBot `autobot` graph when its package and
-  sensor are configured. It is not a built-in Decepticon blue_cell factory.
+- Blue mode selects the `autobot` graph. Source Quantum registers that graph
+  when `DECEPTICON_ENABLE_BLUE=1` and a Blue model name is set. It is not a
+  built-in Decepticon blue_cell factory. Published `v2.2.2` still loads AutoBot
+  from the optional package.
 
-The current [graph registry](../packages/decepticon/decepticon/graph_registry.py)
-and package entry points define availability; a fixed historical agent count is
-not a discovery API.
+Source Quantum registers graphs in
+[runtime/quantum-agent/src/bin/server.rs](../runtime/quantum-agent/src/bin/server.rs).
+The Python [graph registry](../packages/decepticon/decepticon/graph_registry.py)
+remains the published `v2.2.2` catalog. A fixed historical agent count is not a
+discovery API.
 
 ### Reconnaissance
 
@@ -115,7 +119,7 @@ Bash-executing agents and the orchestrator additionally get:
 | Middleware | Slot | Purpose |
 |------------|------|---------|
 | `SkillsMiddleware` | `skills` | Loads `SKILL.md` frontmatter, filters by agent role, and injects matching skill descriptions into the system prompt. Full skill content is fetched on demand via the `load_skill` tool — `read_file` / `bash cat` **do not** resolve `/skills/*` (that tree is served in-process by a local `FilesystemBackend`, not the sandbox). |
-| `FilesystemMiddleware` | `filesystem` | Provides `read_file`, `write_file`, `edit_file`, `ls`, `glob`, `grep` tools backed by the sandbox filesystem. Execute is intentionally stripped — agents use the dedicated `bash` tool for command execution. |
+| `DecepticonFilesystemMiddleware` | `filesystem` | Source Quantum mounts this slot. It provides `read_file`, `write_file`, `edit_file`, `ls`, `glob`, and `grep`. It strips `execute` and `delete`. Agents use the dedicated `bash` tool for command execution. Published `v2.2.2` uses `FilesystemMiddleware`. |
 | `SubAgentMiddleware` | `subagent` | Allows orchestrators (Decepticon, Vulnresearch) to delegate objectives to specialist sub-agents via the `task()` tool. |
 | `OPPLANMiddleware` | `opplan` | Injects the current OPPLAN progress table into every LLM call and provides CRUD tools for objective management. |
 | `ModelOverrideMiddleware` | `model-override` | Session/per-objective model selection; included in the common tail slots. |

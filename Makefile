@@ -26,7 +26,10 @@ PROFILES_ALL  := --profile cli --profile c2-sliver
 # and stand up the stack without touching the user's real ~/.decepticon. The
 # launcher resolves all relative paths against the compose file's directory,
 # so docker-compose.yml + config/ + containers/ + .env.example are symlinked
-# back to the repo. workspace/ stays a real directory (engagement bind mount).
+# back to the repo. Directory symlinks are not a Docker build context, so
+# dogfood writes docker-compose.override.yml and points every Compose
+# build.context at the checkout. workspace/ stays a real directory
+# (engagement bind mount).
 DOGFOOD_HOME  := $(CURDIR)/.dogfood
 LAUNCHER_BIN  := clients/launcher/bin/decepticon
 
@@ -72,6 +75,7 @@ endif
 # tokens, /dev/null otherwise so docker doesn't synthesize a bind directory.
 export CLAUDE_CREDENTIALS_VOLUME ?= $(shell test -f $(HOME)/.claude/.credentials.json && echo $(HOME)/.claude/.credentials.json || echo /dev/null)
 export CODEX_AUTH_VOLUME ?= $(shell test -f $(HOME)/.codex/auth.json && echo $(HOME)/.codex/auth.json || echo /dev/null)
+export GROK_AUTH_VOLUME ?= $(shell test -f $(HOME)/.grok/auth.json && echo $(HOME)/.grok/auth.json || echo /dev/null)
 export DECEPTICON_LITELLM_USER ?= $(shell if [ "$$(uname -s 2>/dev/null)" = "Linux" ] && [ "$$(id -u)" -gt 0 ] && [ "$$(id -g)" -gt 0 ]; then printf '%s:%s' "$$(id -u)" "$$(id -g)"; else printf '10001:10001'; fi)
 
 .PHONY: help \
@@ -104,7 +108,7 @@ help:
 	@echo "  make ci-test        pytest fast lane (-n auto -m \"not slow\", no coverage)"
 	@echo "  make ci-test-coverage  pytest with coverage gate (--cov-fail-under=60)"
 	@echo "  make ci-test-coverage-report  pytest fast lane with coverage report (no gate, PR-informational)"
-	@echo "  make test           pytest in container"
+	@echo "  make test           pytest on the host (uv)"
 	@echo "  make test-local     pytest locally (uv sync --dev; takes ARGS=)"
 	@echo "  make lint           Python lint + format check + basedpyright (all levels, local exploratory)"
 	@echo "  make lint-fix       Auto-fix Python lint + format"
@@ -138,6 +142,15 @@ dogfood: launcher
 	@ln -sfn $(CURDIR)/config              $(DOGFOOD_HOME)/config
 	@ln -sfn $(CURDIR)/containers          $(DOGFOOD_HOME)/containers
 	@ln -sfn $(CURDIR)/.env.example        $(DOGFOOD_HOME)/.env.example
+	@{ \
+	  echo '# Dogfood-owned. Later launcher rebuilds use the checkout as the build context.'; \
+	  echo 'services:'; \
+	  for svc in litellm sandbox openshell-public-web-image rea-mcp langgraph cli c2-sliver skillogy; do \
+	    echo "  $$svc:"; \
+	    echo '    build:'; \
+	    echo '      context: "$(CURDIR)"'; \
+	  done; \
+	} > $(DOGFOOD_HOME)/docker-compose.override.yml
 	@echo ""
 	@echo "[dogfood] Building images from local code (tag :dev)..."
 	# Render-only placeholders: no .env exists until the launcher onboards
@@ -273,7 +286,7 @@ infra:
 # ── Quality gates ────────────────────────────────────────────────
 
 test:
-	$(COMPOSE) exec langgraph python -m pytest $(ARGS)
+	uv run pytest $(ARGS)
 
 test-local:
 	uv run pytest $(ARGS)
@@ -396,10 +409,10 @@ status:
 logs:
 	$(COMPOSE) logs -f $(or $(SVC),langgraph)
 
-## Health checks: KG backend + Neo4j (parity with `decepticon health`).
+## Health checks: Quantum langgraph process + Neo4j.
 health:
-	@$(COMPOSE) exec -T langgraph python -m decepticon.tools.research.health >/dev/null 2>&1 \
-		&& echo "kg:    OK" || (echo "kg:    FAIL" && exit 1)
+	@$(COMPOSE) exec -T langgraph decepticon-quantum-server healthcheck >/dev/null 2>&1 \
+		&& echo "langgraph: OK" || (echo "langgraph: FAIL" && exit 1)
 	@$(COMPOSE) exec -T neo4j cypher-shell -u neo4j -p "$${NEO4J_PASSWORD:?NEO4J_PASSWORD is required - set it in .env (or export it)}" "RETURN 1 AS ok;" >/dev/null 2>&1 \
 		&& echo "neo4j: OK" || (echo "neo4j: FAIL" && exit 1)
 

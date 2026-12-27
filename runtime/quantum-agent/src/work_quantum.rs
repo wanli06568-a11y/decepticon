@@ -201,6 +201,7 @@ impl WorkV1Builder<'_> {
             step_limit: self.config.step_limit,
             ops_tools: Vec::new(),
             ops_notification: None,
+            extra_subagents: Vec::new(),
         }
         .build_with_observation(contract.root_observation)
         .map(Arc::new)
@@ -340,11 +341,17 @@ impl WorkQuantumRuntime {
                 }
                 run
             }
-            None => self
-                .store
-                .ensure_quantum_run(&authorization, &self.pin)
-                .await
-                .map_err(|_| WorkQuantumError::DurableState)?,
+            None => {
+                if !matches!(&operation, QuantumInvocationOperation::Start { .. }) {
+                    return Err(WorkQuantumError::Invocation(
+                        QuantumInvocationError::InvalidOperation,
+                    ));
+                }
+                self.store
+                    .ensure_quantum_run(&authorization, &self.pin)
+                    .await
+                    .map_err(|_| WorkQuantumError::DurableState)?
+            }
         };
         let expected_revision = self
             .store
@@ -352,14 +359,20 @@ impl WorkQuantumRuntime {
             .await
             .map_err(|_| WorkQuantumError::DurableState)?
             .unwrap_or(run.revision);
-        self.invoker
+        let mut invocation = self
+            .invoker
             .invoke(QuantumInvocationRequest {
                 run_id: run.id,
                 expected_revision,
                 request_id,
                 operation,
             })
-            .map_err(WorkQuantumError::Invocation)
+            .map_err(WorkQuantumError::Invocation)?;
+        invocation
+            .wait_until_prepared()
+            .await
+            .map_err(WorkQuantumError::Invocation)?;
+        Ok(invocation)
     }
 
     async fn approved_input(
@@ -496,6 +509,38 @@ mod tests {
                     None,
                     &[],
                 ))
+            }
+            .boxed()
+        }
+    }
+
+    struct OpplanReadModel(AtomicUsize);
+
+    impl ChatModel for OpplanReadModel {
+        fn invoke(&self, _request: ModelRequest) -> BoxFut<std::result::Result<Value, Fail>> {
+            let turn = self.0.fetch_add(1, Ordering::SeqCst);
+            async move {
+                Ok(match turn {
+                    0 => quantum_agent_harness::prelude::messages::ai(
+                        "",
+                        None,
+                        &[quantum_agent_harness::prelude::messages::ToolCall::new(
+                            "list_objectives",
+                            json!({}),
+                            "list-1",
+                        )],
+                    ),
+                    1 => quantum_agent_harness::prelude::messages::ai(
+                        "",
+                        None,
+                        &[quantum_agent_harness::prelude::messages::ToolCall::new(
+                            "get_objective",
+                            json!({"objective_id":"OBJ-1"}),
+                            "get-2",
+                        )],
+                    ),
+                    _ => quantum_agent_harness::prelude::messages::ai("done", None, &[]),
+                })
             }
             .boxed()
         }
@@ -771,6 +816,296 @@ mod tests {
         })
         .await
         .unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn loopback_lifecycle_rejections_and_delegated_observations_keep_work_available() {
+        let fixture = fixture().await;
+        let authorization = fixture
+            .store
+            .bound_sandbox_authorization(&fixture.work_id, &fixture.intent_id)
+            .await
+            .unwrap();
+        let unrelated = fixture
+            .store
+            .create_from_first_message("unrelated-loopback-work", "Keep this Work available")
+            .await
+            .unwrap();
+        let release = Arc::new(tokio::sync::Notify::new());
+        let node_release = release.clone();
+        let mut graph = StateGraph::new([("answer", Reducer::Last)]);
+        graph
+            .add_node(
+                "observations",
+                node_fn(move |_, context: NodeCtx| {
+                    let release = node_release.clone();
+                    async move {
+                        context.write(json!({
+                            "type": "subagent_message",
+                            "agent": "\n",
+                            "text": "malformed external metadata"
+                        }));
+                        for text in ["\0".repeat(16 * 1024), "\"\\\n界".repeat(4096)] {
+                            for kind in
+                                ["subagent_start", "subagent_message", "subagent_tool_result"]
+                            {
+                                let mut event = json!({
+                                    "type": kind,
+                                    "agent": "界".repeat(128),
+                                    "tool": "synthetic",
+                                    "args": {
+                                        "password": "LOOPBACK-PRIVATE-CANARY",
+                                        "z_payload": "\u{1}".repeat(4096)
+                                    },
+                                    "status": "error"
+                                });
+                                event[match kind {
+                                    "subagent_start" => "prompt",
+                                    "subagent_message" => "text",
+                                    _ => "content",
+                                }] = json!(text);
+                                context.write(event);
+                            }
+                        }
+                        release.notified().await;
+                        Ok(NodeOut::Value(json!({"answer": "complete"})))
+                    }
+                }),
+            )
+            .unwrap();
+        graph.add_edge(START, "observations").unwrap();
+        let resolves = Arc::new(AtomicUsize::new(0));
+        let backend = Arc::new(ScriptedRuntimeBackend {
+            keys: Mutex::new(vec![fixture.key.clone(), fixture.key.clone()].into()),
+            graph: Arc::new(graph.compile(CompileOpts::default()).unwrap()),
+            resolve_calls: resolves.clone(),
+        });
+        let shutdown = WorkServiceShutdown::new();
+        let signal = shutdown.subscribe();
+        let invoker = QuantumInvoker::new(
+            fixture.store.clone(),
+            ProcessInstanceId::new(),
+            backend,
+            shutdown.clone(),
+        )
+        .unwrap();
+        let quantum = Arc::new(WorkQuantumRuntime::new(
+            fixture.store.clone(),
+            SupportedWorkGraph::WorkV1.pin().unwrap(),
+            invoker,
+        ));
+        let router = router_with_execution_runtime(
+            fixture.store.clone(),
+            SECRET,
+            WorkExecutionRuntime::default().with_quantum_runtime(quantum.clone()),
+        );
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let address = listener.local_addr().unwrap();
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let server = tokio::spawn(async move {
+            axum::serve(listener, router)
+                .with_graceful_shutdown(async move {
+                    tokio::select! {
+                        _ = shutdown.requested() => {}
+                        _ = stopped => {}
+                    }
+                })
+                .await
+                .unwrap();
+        });
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(5))
+            .build()
+            .unwrap();
+        let endpoint = format!("http://{address}{}", invocation_uri(&fixture));
+        for existing_run in [false, true] {
+            if existing_run {
+                fixture
+                    .store
+                    .ensure_quantum_run(&authorization, &SupportedWorkGraph::WorkV1.pin().unwrap())
+                    .await
+                    .unwrap();
+            }
+            for operation in ["retry", "resume"] {
+                let before = fixture
+                    .store
+                    .quantum_run_for_work(&fixture.work_id)
+                    .await
+                    .unwrap();
+                assert_eq!(before.is_some(), existing_run);
+                let mut body = json!({
+                    "operation": operation,
+                    "request_id": crate::work_store::RunRequestId::new().to_string(),
+                });
+                if operation == "resume" {
+                    body["value"] = json!("not paused");
+                }
+                let response = client
+                    .post(&endpoint)
+                    .header("x-decepticon-work-auth", "42".repeat(32))
+                    .json(&body)
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(response.status(), StatusCode::CONFLICT);
+                assert_eq!(
+                    response.json::<Value>().await.unwrap(),
+                    json!({"code": "invalid_operation"})
+                );
+                assert_eq!(
+                    fixture
+                        .store
+                        .quantum_run_for_work(&fixture.work_id)
+                        .await
+                        .unwrap(),
+                    before
+                );
+                assert_eq!(resolves.load(Ordering::SeqCst), 0);
+                assert!(signal.borrow().is_none());
+            }
+        }
+        let ready = fixture
+            .store
+            .quantum_run_for_work(&fixture.work_id)
+            .await
+            .unwrap()
+            .unwrap();
+        let start_id = crate::work_store::RunRequestId::new().to_string();
+        let start = json!({"operation": "start", "request_id": start_id});
+        let response = client
+            .post(&endpoint)
+            .header("x-decepticon-work-auth", "42".repeat(32))
+            .json(&start)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let started = response.json::<Value>().await.unwrap();
+        assert_eq!(started["run_id"], ready.id.to_string());
+        let response = client
+            .post(&endpoint)
+            .header("x-decepticon-work-auth", "42".repeat(32))
+            .json(&json!({
+                "operation": "start",
+                "request_id": crate::work_store::RunRequestId::new().to_string()
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        assert_eq!(
+            response.json::<Value>().await.unwrap(),
+            json!({"code": "active_run"})
+        );
+        assert_eq!(resolves.load(Ordering::SeqCst), 1);
+        assert!(signal.borrow().is_none());
+        release.notify_one();
+        terminal(&fixture.store, &ready.id).await;
+        assert_eq!(
+            fixture
+                .store
+                .quantum_run(&ready.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .state,
+            QuantumRunState::Completed
+        );
+        let events = fixture
+            .store
+            .quantum_run_events(&ready.id, 0, std::num::NonZeroU16::new(32).unwrap())
+            .await
+            .unwrap();
+        let delegated = events
+            .events
+            .iter()
+            .filter(|event| event.payload["kind"] == "subagent")
+            .collect::<Vec<_>>();
+        assert_eq!(delegated.len(), 6);
+        for event in delegated {
+            let encoded = crate::evidence_chain::canonical_json(&event.payload).unwrap();
+            assert!(encoded.len() <= crate::work_store::MAX_OBSERVATION_BYTES);
+            assert_eq!(event.payload["body"]["truncated"], true);
+            assert!(
+                event.payload["body"]["tool_args"]
+                    .as_str()
+                    .unwrap()
+                    .contains("***REDACTED***")
+            );
+            assert!(!encoded.contains("LOOPBACK-PRIVATE-CANARY"));
+            assert!(!event.payload["body"]["text"].as_str().unwrap().is_empty());
+            if event.payload["body"]["event"] == "subagent_tool_result" {
+                assert_eq!(event.payload["body"]["status"], "error");
+            }
+        }
+        for operation in ["start", "retry", "resume"] {
+            let before = fixture.store.quantum_run(&ready.id).await.unwrap().unwrap();
+            let mut body = json!({
+                "operation": operation,
+                "request_id": crate::work_store::RunRequestId::new().to_string(),
+            });
+            if operation == "resume" {
+                body["value"] = json!("already complete");
+            }
+            let response = client
+                .post(&endpoint)
+                .header("x-decepticon-work-auth", "42".repeat(32))
+                .json(&body)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::CONFLICT);
+            assert_eq!(
+                fixture.store.quantum_run(&ready.id).await.unwrap().unwrap(),
+                before
+            );
+            assert!(signal.borrow().is_none());
+        }
+        // Exact bytes still replay, while reusing the ID for another operation conflicts.
+        let response = client
+            .post(&endpoint)
+            .header("x-decepticon-work-auth", "42".repeat(32))
+            .json(&start)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let response = client
+            .post(&endpoint)
+            .header("x-decepticon-work-auth", "42".repeat(32))
+            .json(&json!({"operation": "retry", "request_id": start_id}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        assert_eq!(
+            response.json::<Value>().await.unwrap(),
+            json!({"code": "request_conflict"})
+        );
+        assert_eq!(resolves.load(Ordering::SeqCst), 1);
+        let response = client
+            .get(format!(
+                "http://{address}/v1/works/{}",
+                unrelated.id.as_str()
+            ))
+            .header("x-decepticon-work-auth", "42".repeat(32))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert!(
+            !server.is_finished(),
+            "recoverable input stopped the Work listener"
+        );
+        assert!(signal.borrow().is_none());
+        stop.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(5), server)
+            .await
+            .unwrap()
+            .unwrap();
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1226,8 +1561,8 @@ mod tests {
             ),
         )
         .await;
-        assert_eq!(status, StatusCode::OK, "{started}");
-        assert_eq!(started["run_id"], run.id.to_string());
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{started}");
+        assert_eq!(started, json!({"code": "execution_unavailable"}));
         terminal(&fixture.store, &run.id).await;
         let rejected = fixture.store.quantum_run(&run.id).await.unwrap().unwrap();
         assert_eq!(rejected.state, QuantumRunState::Retryable);
@@ -1276,8 +1611,15 @@ mod tests {
             ),
         )
         .await;
-        assert_eq!(status, StatusCode::OK, "{started}");
-        let id = QuantumRunId::from_str(started["run_id"].as_str().unwrap()).unwrap();
+        assert_eq!(status, StatusCode::PRECONDITION_FAILED, "{started}");
+        assert_eq!(started, json!({"code": "authorization_not_live"}));
+        let id = fixture
+            .store
+            .quantum_run_for_work(&fixture.work_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .id;
         terminal(&fixture.store, &id).await;
         let run = fixture.store.quantum_run(&id).await.unwrap().unwrap();
         assert_eq!(run.state, QuantumRunState::Retryable);
@@ -1318,5 +1660,77 @@ mod tests {
         assert_eq!(local_status, StatusCode::OK, "{local_view}");
         assert_eq!(http_view["run_id"], local_view["run_id"]);
         assert_eq!(model_effects.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn work_start_three_turn_opplan_read_passes_recursion_limit() {
+        let fixture = fixture().await;
+        let graph = build_agent_with_kg_observed(
+            AgentBuild {
+                model: Arc::new(OpplanReadModel(AtomicUsize::new(0))),
+                role: "decepticon".into(),
+                system_prompt: "OPPLAN read recursion".into(),
+                backend: Arc::new(StateBackend) as BackendRef,
+                subagents: vec![],
+                tools: vec![],
+                model_info: ModelInfo::default(),
+                step_budget: None,
+                budget: None,
+                sandbox_notification: None,
+                model_override: None,
+                run_controls: None,
+            },
+            None,
+            GraphObservationPolicy::RuntimeEventsOnly,
+        )
+        .unwrap();
+        let quantum = runtime_with_graph(
+            &fixture,
+            vec![fixture.key.clone(), fixture.key.clone()],
+            Arc::new(graph),
+            Arc::new(AtomicUsize::new(0)),
+        );
+        let router = router_with_execution_runtime(
+            fixture.store.clone(),
+            SECRET,
+            WorkExecutionRuntime::default().with_quantum_runtime(quantum),
+        );
+        let (status, started) = json(
+            router.clone(),
+            post(
+                &invocation_uri(&fixture),
+                json!({"request_id":"00000000-0000-4000-8000-000000000125","operation":"start"}),
+                true,
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{started}");
+        let id = QuantumRunId::from_str(started["run_id"].as_str().unwrap()).unwrap();
+        terminal(&fixture.store, &id).await;
+        let readback = read_run(router, &fixture).await;
+        let events = readback["events"].as_array().unwrap();
+        assert!(
+            events.iter().any(|event| {
+                event["content"]["type"] == "tool_result"
+                    && event["content"]["content"]
+                        == "No objectives defined yet. Use `commit_opplan` to create a versioned DAG."
+            }),
+            "{readback}"
+        );
+        assert!(
+            events.iter().any(|event| {
+                event["content"]["type"] == "tool_result"
+                    && event["content"]["content"]
+                        == "Objective 'OBJ-1' not found. Available: none (use commit_opplan first)"
+            }),
+            "{readback}"
+        );
+        assert!(
+            events
+                .iter()
+                .any(|event| event["content"]["type"] == "ai_message"
+                    && event["content"]["content"] == "done"),
+            "{readback}"
+        );
     }
 }

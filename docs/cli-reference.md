@@ -152,6 +152,62 @@ until you delete it under a separate approval.
 Quantum checkpoints. `QUANTUM_AGENT_DEV_STATE` is a development JSON file for
 `quantum-agent dev`. It is not product restore of `decepticon_quantum`.
 
+### Offline Python checkpoint migration
+
+On a terminal, `decepticon start` looks for an existing Python checkpoint
+store under `$DECEPTICON_HOME`, in `DECEPTICON_PYTHON_CHECKPOINT_SOURCE`, or
+in the Compose volume `decepticon_langgraph_data`. When it finds one, the
+migrate binary is available, and the user has not already answered, it asks
+whether to migrate automatically. Yes runs `python_checkpoint_migrate` into
+`decepticon_quantum` and leaves the original store unchanged. If the Quantum
+container still holds that database, Yes stops the container first. If that
+database only has unused Quantum schema from an earlier start, Yes clears
+that schema first. A database that already holds thread or checkpoint rows,
+or that still has another client session, is left unchanged. No starts
+without those threads and keeps the original store readable. A start without
+a terminal skips the question and asks on the next terminal start. Resume of
+a migrated thread stays unsupported.
+
+From a source checkout on Linux, build `python_checkpoint_migrate` and name
+the stopped source directory yourself. `SOURCE` is a stopped `.langgraph_api`
+directory, or a parent that contains those files. The command does not read a
+Compose project name or `$DECEPTICON_HOME`. Decode runs in the
+`python_checkpoint_migrate` process. It does not start Python.
+Set `PYTHON_CHECKPOINT_MIGRATE` when the binary is not on `PATH`.
+The migrate binary also needs `psql` on `PATH`.
+
+```bash
+scripts/dev-rust.sh +1.100 build --locked --bin python_checkpoint_migrate
+BIN="$(scripts/dev-rust.sh --print-target-dir)/debug/python_checkpoint_migrate"
+"$BIN" inspect "$SOURCE"
+"$BIN" migrate "$SOURCE" "$TARGET_URI"
+```
+
+`inspect` refuses a missing checkpoint shard or a missing `.langgraph_ops.pckl`.
+It prints file names, byte sizes, and SHA-256. It prints no pickle values.
+
+`migrate` copies `SOURCE` to a private working directory, decodes that copy,
+and writes into an empty database named by `TARGET_URI`. Create that database
+first. It refuses a live source when a `.pckl.tmp` file is present, when a
+process still has the store as its working directory or bind mount, or when
+source hashes change during the copy. It refuses a target that already has
+tables, and refuses a target that has another client session. It never writes
+`SOURCE`, never drops `SOURCE`, and never runs `pg_restore --clean`.
+
+Completed idle threads with readable messages keep the original thread ID and
+checkpoint ID. Empty threads are written with the original thread ID. Pending,
+busy, error, and malformed threads are recorded as unsupported. A nonempty
+source key that the Quantum `decepticon` schema does not accept stays
+unsupported. Empty extra keys do not block migrated-readable. On success the
+command prints the target database name, the migrated-readable count, the
+unsupported count, that `SOURCE` was not modified, that default Compose was
+not switched, and that resume remains unsupported. It does not print message
+text, checkpoint values, or secrets such as `proxy_api_key`.
+
+This command does not resume a migrated thread by starting a run.
+`legacy_checkpoint_audit` still reports `migration_supported` false. Default
+Compose still starts Python LangGraph.
+
 ---
 
 ## Interactive Terminal UI
@@ -369,7 +425,7 @@ These can be set in your `.env` file (configure with `decepticon onboard`) or as
 | `DECEPTICON_AUTH_CHATGPT` | `false` | Set `true` to route OpenAI models via ChatGPT subscription OAuth (`auth/gpt-*`) |
 | `DECEPTICON_AUTH_GEMINI` | `false` | Set `true` to route Google models via Gemini Advanced OAuth (`gemini-sub/*`) |
 | `DECEPTICON_AUTH_COPILOT` | `false` | Set `true` for Microsoft Copilot Pro OAuth (`copilot/*`) |
-| `DECEPTICON_AUTH_GROK` | `false` | Set `true` for xAI SuperGrok OAuth (`grok-sub/*`) |
+| `DECEPTICON_AUTH_GROK` | `false` | Set `true` for Grok subscription OAuth via `grok login` (`grok-sub/*`) |
 | `DECEPTICON_AUTH_PERPLEXITY` | `false` | Set `true` for Perplexity Pro OAuth (`pplx-sub/*`) |
 | `OLLAMA_API_BASE` / `OLLAMA_MODEL` | unset | When set, registers `ollama_chat/<OLLAMA_MODEL>` and enables the `ollama_local` AuthMethod |
 
