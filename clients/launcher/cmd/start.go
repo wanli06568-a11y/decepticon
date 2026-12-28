@@ -224,6 +224,9 @@ func runStartMode(cmd *cobra.Command, args []string, existingEngagement string, 
 	if err != nil {
 		return fmt.Errorf("load config: %w", err)
 	}
+	if version != "" && version != "dev" {
+		env["DECEPTICON_VERSION"] = strings.TrimPrefix(version, "v")
+	}
 
 	if config.Get(env, "DECEPTICON_MOUSE", "") == "0" {
 		ui.DisableMouse = true
@@ -235,7 +238,11 @@ func runStartMode(cmd *cobra.Command, args []string, existingEngagement string, 
 	// changes reach them: env-key backfill (every start) + one-time
 	// interactive re-consent prompts (deferred on non-TTY). New steps plug
 	// into internal/migrate.Registry — no wiring needed here.
-	migrate.RunAll(env)
+	releaseCheckpointDecision, err := migrate.PrepareStart(env)
+	if err != nil {
+		return err
+	}
+	defer releaseCheckpointDecision()
 
 	if desktopRuntime == nil {
 		if err := config.ValidateAuth(env); err != nil {
@@ -306,6 +313,9 @@ func runStartMode(cmd *cobra.Command, args []string, existingEngagement string, 
 	// that predate BHCE keys in .env.
 	if err := ensureBHCECredentials(env); err != nil {
 		return fmt.Errorf("ensure BHCE credentials: %w", err)
+	}
+	if err := ensureQuantumAPIToken(env); err != nil {
+		return fmt.Errorf("ensure Quantum API token: %w", err)
 	}
 	if err := migrateLegacyCredentials(env); err != nil {
 		return fmt.Errorf("upgrade legacy credentials: %w", err)
@@ -538,6 +548,8 @@ func runStartMode(cmd *cobra.Command, args []string, existingEngagement string, 
 	if err := waitForStartupServices(cmd.Context(), c, env, existingEngagement); err != nil {
 		return fmt.Errorf("service readiness: %w; inspect `decepticon doctor` and `decepticon logs` (services kept)", err)
 	}
+	// Keep the selected history stable until the configured services are ready.
+	releaseCheckpointDecision()
 
 	// Entering the live engagement (TUI, desktop, or background) LOCKS the
 	// scope: the RoE is immutable from here on, and a different scope requires
@@ -711,6 +723,30 @@ func ensureOpenShellLoopbackOptIn(env map[string]string) error {
 	}
 	ui.Warning("Persisted " + key + "=1 in " + config.EnvPath() + ": the OpenShell gateway is reachable only via the internal bridge network and loopback-published ports, and this stack has no OIDC provider for the tokenless SDK client. Set it to 0 in .env to enforce authenticated admission (which fails closed until an OIDC provider is configured).")
 	return nil
+}
+
+// ensureQuantumAPIToken persists a bearer token for the local Quantum agent
+// API on upgraded installs that predate DECEPTICON_QUANTUM_API_TOKEN. The
+// server refuses an unauthenticated non-loopback bind, and Compose starts it
+// on 0.0.0.0; an explicit operator value is preserved.
+func ensureQuantumAPIToken(env map[string]string) error {
+	key := "DECEPTICON_QUANTUM_API_TOKEN"
+	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
+		env[key] = v
+		return nil
+	}
+	if v := strings.TrimSpace(env[key]); v != "" {
+		return os.Setenv(key, v)
+	}
+	token, err := config.NewQuantumAPIToken()
+	if err != nil {
+		return err
+	}
+	if err := config.SetEnvKey(config.EnvPath(), key, token); err != nil {
+		return err
+	}
+	env[key] = token
+	return os.Setenv(key, token)
 }
 
 // checkDefaultCredentials refuses to start when compose fallback credentials

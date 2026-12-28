@@ -837,6 +837,26 @@ async fn local_model_server() -> (String, JoinHandle<()>, Arc<Mutex<Vec<serde_js
     (endpoint, server, requests)
 }
 
+#[cfg(target_os = "linux")]
+fn stage_isolated_host_policy(document: &[u8]) {
+    assert_eq!(
+        std::env::var("DECEPTICON_ISOLATED_WORK_POLICY_TEST").as_deref(),
+        Ok("1")
+    );
+    let mountinfo = std::fs::read_to_string("/proc/self/mountinfo").unwrap();
+    assert!(
+        mountinfo.lines().any(|line| {
+            line.split_whitespace().nth(4) == Some("/") && line.contains(" - tmpfs ")
+        })
+    );
+    assert!(mountinfo.lines().any(|line| {
+        line.split_whitespace().nth(4) == Some("/workspace") && line.contains(" - tmpfs ")
+    }));
+    assert!(!std::path::Path::new("/workspace/plan/roe.json").exists());
+    std::fs::create_dir_all("/workspace/plan").unwrap();
+    std::fs::write("/workspace/plan/roe.json", document).unwrap();
+}
+
 #[tokio::test]
 #[ignore = "requires retained OpenShell 0.1.12 and digest-pinned sandbox image"]
 async fn live_reconciliation_creates_binds_replays_and_cleans_owned_resources() {
@@ -1581,6 +1601,7 @@ async fn live_quantum_invocation_reattaches_binding_runs_graph_and_cleans_owned_
     let intent = store.execution_intent(&id).await.unwrap().unwrap();
     let claimed = claim(&store, &id).await;
     let target = WorkSandboxTarget::from_claim(&claimed).expect("live Quantum target");
+    stage_isolated_host_policy(&claimed.roe_document);
     drop(claimed);
 
     let model_home = tempfile::tempdir().expect("model fixture directory");
@@ -1773,5 +1794,184 @@ async fn live_quantum_invocation_reattaches_binding_runs_graph_and_cleans_owned_
         binding.binding_digest,
         events.len(),
         started.elapsed().as_millis()
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires isolated OpenShell 0.1.12 and a digest-pinned sandbox image"]
+async fn live_work_graph_refuses_missing_host_roe_before_model_dispatch() {
+    live_work_graph_policy_refusal_before_model_dispatch(false).await;
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires isolated OpenShell 0.1.12 and a digest-pinned sandbox image"]
+async fn live_work_graph_refuses_changed_valid_host_roe_before_model_dispatch() {
+    live_work_graph_policy_refusal_before_model_dispatch(true).await;
+}
+
+#[cfg(target_os = "linux")]
+async fn live_work_graph_policy_refusal_before_model_dispatch(changed_valid_policy: bool) {
+    assert_eq!(
+        std::env::var("DECEPTICON_OPENSHELL_RECONCILIATION_LIVE_TEST").as_deref(),
+        Ok("1")
+    );
+    if !changed_valid_policy {
+        assert!(
+            !std::path::Path::new("/workspace/plan/roe.json").exists(),
+            "this probe requires a missing host-side policy"
+        );
+    }
+    let endpoint = std::env::var("DECEPTICON_OPENSHELL_ENDPOINT").unwrap();
+    let image = std::env::var("DECEPTICON_OPENSHELL_IMAGE").unwrap();
+    let cleanup_client = OpenShellClient::connect(ClientConfig::new(endpoint.clone()))
+        .await
+        .unwrap();
+    let PendingWork { home, store, id } = pending_work_with_image(&image).await;
+    let intent = store.execution_intent(&id).await.unwrap().unwrap();
+    let claimed = claim(&store, &id).await;
+    let target = WorkSandboxTarget::from_claim(&claimed).unwrap();
+    if changed_valid_policy {
+        let mut changed: serde_json::Value = serde_json::from_slice(&claimed.roe_document).unwrap();
+        changed["isolated_test_marker"] = serde_json::json!("changed-valid-policy");
+        stage_isolated_host_policy(&serde_json::to_vec(&changed).unwrap());
+    }
+    drop(claimed);
+    let model_home = tempfile::tempdir().unwrap();
+    let model_key = model_home.path().join("model.key");
+    std::fs::write(&model_key, "isolated-work-policy-model-key").unwrap();
+    let (model_endpoint, model_server, model_requests) = local_model_server().await;
+    let process = WorkServerProcess::start_with_model(
+        home.path(),
+        &endpoint,
+        Some(&image),
+        Some(QuantumModelRoute {
+            base_url: &model_endpoint,
+            key_file: &model_key,
+            model: "zai/GLM-4.7",
+        }),
+    )
+    .unwrap();
+    let headers = {
+        let mut headers = reqwest::header::HeaderMap::new();
+        headers.insert(
+            "x-decepticon-work-auth",
+            data_encoding::HEXLOWER
+                .encode(&HTTP_SECRET)
+                .parse()
+                .unwrap(),
+        );
+        headers
+    };
+    let http = reqwest::Client::builder()
+        .no_proxy()
+        .default_headers(headers)
+        .build()
+        .unwrap();
+    let result: Result<(SandboxBinding, serde_json::Value), String> = async {
+        let admission_url = format!(
+            "{}/v1/works/{}/execution-intents/{}/admission",
+            process.url,
+            id.as_str(),
+            intent.id
+        );
+        let deadline = Instant::now() + StdDuration::from_secs(180);
+        loop {
+            let response = http.post(&admission_url).body("").send().await.unwrap();
+            match response.status() {
+                StatusCode::OK => break,
+                StatusCode::ACCEPTED | StatusCode::SERVICE_UNAVAILABLE
+                    if Instant::now() < deadline =>
+                {
+                    tokio::time::sleep(StdDuration::from_millis(500)).await;
+                }
+                status => return Err(format!("admission {status}")),
+            }
+        }
+        let binding = store.sandbox_binding(&id).await.unwrap().unwrap();
+        let invocation_url = format!(
+            "{}/v1/works/{}/execution-intents/{}/quantum-invocations",
+            process.url,
+            id.as_str(),
+            intent.id
+        );
+        let response = http
+            .post(invocation_url)
+            .json(&serde_json::json!({
+                "operation": "start",
+                "request_id": uuid::Uuid::new_v4().to_string()
+            }))
+            .send()
+            .await
+            .unwrap();
+        if response.status() != StatusCode::OK {
+            return Err(format!("invocation {}", response.status()));
+        }
+        let run_url = format!(
+            "{}/v1/works/{}/execution-intents/{}/quantum-run",
+            process.url,
+            id.as_str(),
+            intent.id
+        );
+        let deadline = Instant::now() + StdDuration::from_secs(30);
+        loop {
+            let run = http
+                .get(&run_url)
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap()
+                .json::<serde_json::Value>()
+                .await
+                .unwrap();
+            if matches!(
+                run["status"].as_str(),
+                Some(
+                    "failed"
+                        | "retryable"
+                        | "completed"
+                        | "paused"
+                        | "cancelled"
+                        | "outcome_unknown"
+                )
+            ) {
+                break Ok((binding, run));
+            }
+            if Instant::now() >= deadline {
+                break Err("Work run did not stop after missing policy".into());
+            }
+            tokio::time::sleep(StdDuration::from_millis(100)).await;
+        }
+    }
+    .await;
+    let stop = process.stop();
+    let binding = result.as_ref().ok().map(|(binding, _)| binding);
+    let cleanup = cleanup_live_owned(&cleanup_client, &target, binding).await;
+    model_server.abort();
+    stop.expect("stop work_server");
+    cleanup.expect("remove isolated sandbox and workspace");
+    let (_, run) = result.expect("isolated WorkV1 probe");
+    assert_eq!(model_requests.lock().unwrap().len(), 0);
+    assert_eq!(run["status"], "failed", "{run}");
+    let events = run["events"].as_array().unwrap();
+    assert!(
+        events.iter().any(|event| event["kind"] == "attempt_failed"),
+        "{run}"
+    );
+    if changed_valid_policy {
+        assert!(
+            events
+                .iter()
+                .any(|event| event["kind"] == "attempt_dispatched"),
+            "{run}"
+        );
+    }
+    println!(
+        "approved WorkV1 policy refusal changed_valid={} status={} events={} model_requests=0",
+        changed_valid_policy,
+        run["status"],
+        events.len()
     );
 }

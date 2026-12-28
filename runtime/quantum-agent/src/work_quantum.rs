@@ -7,8 +7,8 @@ use serde_json::{Value, json};
 use crate::{
     evidence_chain,
     execution_graph::{
-        BudgetEnvironment, CoordinatorEnvironment, GraphBackend, SpecialistEnvironment,
-        builtin_system_prompt, role_model,
+        ApprovedPolicyMode, BudgetEnvironment, CoordinatorEnvironment, GraphBackend,
+        SpecialistEnvironment, builtin_system_prompt, role_model,
     },
     quantum_invocation::{
         QuantumGraphCatalog, QuantumInvocation, QuantumInvocationError, QuantumInvocationOperation,
@@ -167,6 +167,8 @@ impl WorkV1Builder<'_> {
 
     fn build(self) -> Result<Arc<Graph>, QuantumInvocationError> {
         let contract = Self::contract();
+        let approved_roe_sha256 = Sha256Digest::parse(self.binding.approved_roe_sha256())
+            .map_err(|_| QuantumInvocationError::GraphResolution)?;
         let scope = WorkGraphScope::new(self.binding);
         let backend = work_engagement_backend(scope.clone());
         let specialists = SpecialistEnvironment {
@@ -174,6 +176,7 @@ impl WorkV1Builder<'_> {
             model_template: self.config.template.clone(),
             language: self.config.language.clone(),
             backend: GraphBackend::Admitted(backend),
+            approved_policy_mode: ApprovedPolicyMode::WorkBound(approved_roe_sha256),
             bash_tools: crate::bash::work_bash_tools(scope.clone()),
             web_tools: Vec::new(),
             verification_tool: Some(crate::verification::work_verification_tool(scope.clone())),
@@ -741,6 +744,7 @@ mod tests {
             },
             None,
             GraphObservationPolicy::RuntimeEventsOnly,
+            None,
         )
         .unwrap();
         runtime_with_graph(fixture, keys, Arc::new(graph), resolve_calls)
@@ -1256,6 +1260,7 @@ mod tests {
             },
             None,
             GraphObservationPolicy::RuntimeEventsOnly,
+            None,
         )
         .unwrap();
         let quantum = runtime_with_graph(
@@ -1682,6 +1687,7 @@ mod tests {
             },
             None,
             GraphObservationPolicy::RuntimeEventsOnly,
+            None,
         )
         .unwrap();
         let quantum = runtime_with_graph(

@@ -205,7 +205,18 @@ the per-run virtual workspace mapping. It stores files under a distinct
 checkpoint namespace derived from the validated `workspace_path`. This keeps
 `/workspace/a` and `/workspace/a/b` separate while both runs see virtual
 `/workspace/plan/...` paths. The development API trusts the caller's claimed
-`workspace_path`; it does not authenticate work ownership. Existing development
+`workspace_path`; it does not authenticate work ownership. The server refuses
+to bind a non-loopback address without authentication: set
+`DECEPTICON_QUANTUM_API_TOKEN` (or `DECEPTICON_QUANTUM_API_TOKEN_FILE`) and
+send it as `x-api-key` (LangGraph SDK convention) or `Authorization: Bearer`.
+Internal clients send this installation token only to loopback and the Compose
+`langgraph` service. A bridge deliberately pointed at another API origin must
+use `DECEPTICON_QUANTUM_REMOTE_API_TOKEN` for that remote server. Authenticated
+clients reject HTTP redirects so the credential stays on its selected origin.
+`DECEPTICON_QUANTUM_ALLOW_UNAUTHENTICATED=1` restores the old unauthenticated
+behaviour only for a trusted local development process. Browser origins are
+not accepted by default; opt in explicitly with `CORS_ALLOW_ORIGINS` or
+`QUANTUM_AGENT_HTTP.http.cors`. Existing development
 checkpoints with unscoped `/workspace/plan/...` file keys are retained but are
 not silently assigned to a nested run workspace. There is no automatic
 migration for these development files. An operator must verify ownership and
@@ -336,13 +347,11 @@ fewer remaining supersteps, it clears the model's tool list and asks for a
 final answer, even if the per-turn message budget has not been reached.
 Run-level overrides and checkpoint resume still need parity validation.
 
-The runtime uses published
-[`quantum-agent-harness` 0.0.3](https://crates.io/crates/quantum-agent-harness/0.0.3),
-[`quantum-agent-api` 0.0.1](https://crates.io/crates/quantum-agent-api/0.0.1), and
-[`quantum-agent-sdk` 0.0.1](https://crates.io/crates/quantum-agent-sdk/0.0.1).
+The runtime uses Quantum Agent 0.0.5 from the immutable Git commit recorded
+in `assets/work_quantum_api_contract.json`.
 It calls the Harness agent constructor with Decepticon's explicit tools and
-middleware, rather than the preassembled preset. Exact versions are declared
-in `Cargo.toml`; registry checksums are locked in `Cargo.lock`.
+middleware, rather than the preassembled preset. Exact versions and Git source
+are declared in `Cargo.toml` and resolved in `Cargo.lock`.
 Rust 1.100 or newer is required.
 
 ## Legacy checkpoint preflight
@@ -363,7 +372,9 @@ The command pages through the legacy `/threads/search` route, reads each
 thread's state, rechecks its update timestamp, and compares its state key names with the Quantum
 `decepticon` assistant schema. It prints counts for completed, empty,
 pending, busy, error and malformed threads, plus unsupported key names and
-their counts. It never prints checkpoint values, messages, metadata, API
+their counts. The Quantum target must be a loopback IP origin. The audit sends
+the installation API token only to that target and never to the legacy source;
+neither client follows HTTP redirects. It never prints checkpoint values, messages, metadata, API
 addresses, or thread IDs. It does not modify either service or decode `.pckl`
 files. The report's `migration_supported` field remains `false`: an idle
 thread with matching key names is still not proven safe to resume in Rust.

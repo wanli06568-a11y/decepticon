@@ -4,18 +4,25 @@ FROM rust:1.100-bookworm AS builder
 
 WORKDIR /app
 COPY runtime/quantum-agent/ runtime/quantum-agent/
+COPY runtime/python-checkpoint-migrate/ runtime/python-checkpoint-migrate/
 ENV CARGO_BUILD_JOBS=2
+ENV CARGO_TARGET_DIR=/app/runtime/quantum-agent/target
 
-# Registry dependencies are locked; local Quantum patches ship in the copied runtime tree.
+# Registry and Git downloads are cached. Compiled targets stay inside this
+# source-specific build layer: a shared target cache can reuse a binary built
+# from another worktree when its copied files have older mtimes.
 RUN --mount=type=cache,target=/usr/local/cargo/registry,id=quantum-agent-cargo-registry \
     --mount=type=cache,target=/usr/local/cargo/git,id=quantum-agent-cargo-git \
-    --mount=type=cache,target=/app/runtime/quantum-agent/target,id=quantum-agent-release-target \
     cargo build --locked --release \
       --manifest-path runtime/quantum-agent/Cargo.toml \
       --bin server --bin time_window_resume --bin decepticon-mcp \
+    && cargo build --locked --release \
+      --manifest-path runtime/python-checkpoint-migrate/Cargo.toml \
+      --bin python_checkpoint_migrate \
     && install -Dm755 runtime/quantum-agent/target/release/server /out/decepticon-quantum-server \
     && install -Dm755 runtime/quantum-agent/target/release/time_window_resume /out/decepticon-time-window-resume \
-    && install -Dm755 runtime/quantum-agent/target/release/decepticon-mcp /out/decepticon-mcp
+    && install -Dm755 runtime/quantum-agent/target/release/decepticon-mcp /out/decepticon-mcp \
+    && install -Dm755 runtime/quantum-agent/target/release/python_checkpoint_migrate /out/python_checkpoint_migrate
 
 FROM debian:bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates \
@@ -27,6 +34,7 @@ RUN groupadd --gid 10001 decepticon \
 COPY --from=builder /out/decepticon-quantum-server /usr/local/bin/decepticon-quantum-server
 COPY --from=builder /out/decepticon-time-window-resume /usr/local/bin/decepticon-time-window-resume
 COPY --from=builder /out/decepticon-mcp /usr/local/bin/decepticon-mcp
+COPY --from=builder /out/python_checkpoint_migrate /usr/local/bin/python_checkpoint_migrate
 COPY packages/decepticon/decepticon/skills/ /app/skills/
 
 ENV PORT=2024

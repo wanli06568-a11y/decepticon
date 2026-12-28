@@ -2,7 +2,7 @@
 
 The installer selects a [published OSS release](https://github.com/BitterSecurity/Decepticon/releases/latest),
 not the source on `main`. Use the guide at your installed version's tag for the
-matching commands. See [version history](../CHANGELOG.md) for unreleased changes.
+matching commands. See [version history](../CHAGELOG.md) for unreleased changes.
 
 ## Prerequisites
 
@@ -95,12 +95,11 @@ Starts the core management and sandbox services, then opens the interactive term
 1. Launch Decepticon (`decepticon`).
 2. In the CLI, choose **New engagement**, enter its name, in-scope targets and exclusions, then review the normalized scope. Optional discovery suggestions are included only when selected. The launcher writes the machine RoE and opens Red. No prewritten scope file or Plan session is required for this path. For an existing engagement with missing scope, import a reviewed RoE with `/scope import <file> --confirm`. There is no separate `/mode red approve` command.
 3. Direct approved Red does not require planning documents. Use `/plan` (or `/mode plan`) explicitly for optional Soundwave discussion and planning, then send your planning message; publication leaves you in Plan. See [engagement workflow](engagement-workflow.md) and [RoE provisioning](roe-provisioning.md).
-4. Use `/mode plan`, `/mode red`, or `/mode blue` within the CLI session, or the web live-view selector. Red runs specialist operations under the approved RoE; Blue investigation needs a connected local sensor.
+4. Use `/mode plan`, `/mode red`, or `/mode blue` within the CLI session. Red runs specialist operations under the approved RoE. Blue investigation needs a connected local sensor.
 
 The CLI accepts network targets such as domains, URLs, IPs/CIDRs and supported
 globs, normalizes them to host-level scope, and previews dropped or expanded
-entries. The web form has a separate stricter root-URL/IP-range validator;
-its constraints are not the CLI's target contract. See
+entries. The OSS installer does not ship a web dashboard. See
 [engagement workflow](engagement-workflow.md) and [RoE provisioning](roe-provisioning.md).
 
 > **Important**: Only run Decepticon against systems you own or have explicit written authorization to test. See the disclaimer in the main README.
@@ -126,7 +125,7 @@ terminal scrollback. It does not create a new engagement. Leaving the chat
 disconnects its stream; waiting local messages are not submitted after exit.
 
 This guide describes current `main`; some controls are unreleased. Check
-[version history](../CHANGELOG.md) and [upgrade behavior](cli-experience.md#upgrade-behavior)
+[version history](../CHAGELOG.md) and [upgrade behavior](cli-experience.md#upgrade-behavior)
 against your installed version. See the [full command reference](cli-reference.md#slash-commands)
 for aliases and Blue sensor commands.
 

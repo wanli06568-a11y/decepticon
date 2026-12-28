@@ -174,10 +174,9 @@ directory, or a parent that contains those files. The command does not read a
 Compose project name or `$DECEPTICON_HOME`. Decode runs in the
 `python_checkpoint_migrate` process. It does not start Python.
 Set `PYTHON_CHECKPOINT_MIGRATE` when the binary is not on `PATH`.
-The migrate binary also needs `psql` on `PATH`.
 
 ```bash
-scripts/dev-rust.sh +1.100 build --locked --bin python_checkpoint_migrate
+scripts/dev-rust.sh +1.100 build --locked --manifest-path ../python-checkpoint-migrate/Cargo.toml --bin python_checkpoint_migrate
 BIN="$(scripts/dev-rust.sh --print-target-dir)/debug/python_checkpoint_migrate"
 "$BIN" inspect "$SOURCE"
 "$BIN" migrate "$SOURCE" "$TARGET_URI"
@@ -327,7 +326,7 @@ still waiting in the local queue are not submitted after exit.
    This does not switch back to Red; use `/mode red` explicitly when appropriate.
 
 These commands describe current `main`, including unreleased changes. Compare
-`/version` with [version history](../CHANGELOG.md); merging source does not update
+`/version` with [version history](../CHAGELOG.md); merging source does not update
 an installed launcher or CLI image. See [upgrade behavior](cli-experience.md#upgrade-behavior).
 
 These conveniences follow the official [Claude Code commands](https://code.claude.com/docs/en/commands),

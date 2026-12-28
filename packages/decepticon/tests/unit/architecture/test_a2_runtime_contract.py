@@ -213,10 +213,10 @@ def test_contract_records_gaps_and_does_not_claim_later_stages() -> None:
         "toggle_supported",
         "resolution",
         "/dc/v1",
-        "not implement `/dc/v1`",
+        "does not add `/dc/v1`",
         "No `/dc/v1` server",
         "messages, tool calls, questions, budget, and",
     ):
         assert needle in text
-    changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+    changelog = (ROOT / "CHAGELOG.md").read_text(encoding="utf-8")
     assert "A2 runtime contract" not in changelog

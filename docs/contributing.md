@@ -4,9 +4,10 @@ For agents, skills, business workflows and client adapters, start with the
 [current extension contract](design/extension-contract.md).
 
 For version selection, local product gates, publication, update channels and
-recovery, follow the [OSS release policy](../RELEASE.md). Do not edit the root
-[CHANGELOG.md](../CHANGELOG.md) by hand. The daily workflow prepares a batch
-for one protected sync PR; it never pushes directly to `main`.
+recovery, follow the [OSS release policy](../RELEASE.md). Add a Proposed entry
+with the PR link to the root [CHAGELOG.md](../CHAGELOG.md). The daily workflow
+prepares a correction and missing-entry batch for one protected sync PR; it
+never pushes directly to `main`.
 
 Contributions are welcome — whether you're a security researcher, AI engineer, or someone who cares about making defense better through offense.
 
@@ -67,7 +68,7 @@ containers/          # Dockerfile per service. Source Compose builds
 Before opening a PR, run the quality checks:
 
 ```bash
-make quality         # Full gate: Python + CLI + Web (run before opening a PR)
+make quality         # Full gate: Python + CLI + telemetry (run before opening a PR)
 
 make lint            # Python only: ruff check + ruff format --check + basedpyright
 make lint-fix        # Auto-fix Python lint and formatting
@@ -88,7 +89,8 @@ Minimum Python version: **3.13**
    - `packages/decepticon/decepticon/agents/plugins/{name}.py` to demonstrate the community-plugin shape
    The file exposes a `create_{name}_agent()` factory.
 2. Follow the middleware stack pattern from an existing agent (e.g., `standard/recon.py`)
-3. Define the agent's skill sources in the `SkillsMiddleware` configuration
+3. Define the agent's skill sources. Source Quantum uses
+   `DecepticonSkillsMiddleware`. The Python package path uses `SkillsMiddleware`.
 4. **Subagents only**: add a module-level `SUBAGENT_SPEC = SubAgentSpec(...)`
    declaring `parent_agents=(...)`, `bundle=...`, and `priority=...`. Register
    it under `[project.entry-points."decepticon.subagents"]` in `packages/decepticon/pyproject.toml`.

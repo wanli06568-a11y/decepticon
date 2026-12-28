@@ -38,6 +38,11 @@ pub(crate) enum GraphObservationPolicy {
     RuntimeEventsOnly,
 }
 
+struct GraphBuildMode {
+    observation: GraphObservationPolicy,
+    approved_roe_sha256: Option<crate::work_store::Sha256Digest>,
+}
+
 pub fn build_agent(options: AgentBuild) -> Result<Graph, Fail> {
     let name = options.role.clone();
     build_agent_named(
@@ -47,7 +52,10 @@ pub fn build_agent(options: AgentBuild) -> Result<Graph, Fail> {
         None,
         None,
         None,
-        GraphObservationPolicy::LegacyWorkspaceFile,
+        GraphBuildMode {
+            observation: GraphObservationPolicy::LegacyWorkspaceFile,
+            approved_roe_sha256: None,
+        },
     )
 }
 
@@ -59,6 +67,7 @@ pub fn build_agent_with_kg(
         options,
         kg_context,
         GraphObservationPolicy::LegacyWorkspaceFile,
+        None,
     )
 }
 
@@ -66,9 +75,21 @@ pub(crate) fn build_agent_with_kg_observed(
     options: AgentBuild,
     kg_context: Option<MiddlewareRef>,
     observation: GraphObservationPolicy,
+    approved_roe_sha256: Option<crate::work_store::Sha256Digest>,
 ) -> Result<Graph, Fail> {
     let name = options.role.clone();
-    build_agent_named(options, name, true, None, kg_context, None, observation)
+    build_agent_named(
+        options,
+        name,
+        true,
+        None,
+        kg_context,
+        None,
+        GraphBuildMode {
+            observation,
+            approved_roe_sha256,
+        },
+    )
 }
 
 /// Attach the launcher's workload notifications only to the coordinator.
@@ -80,6 +101,7 @@ pub fn build_agent_with_ops(
         options,
         notification,
         GraphObservationPolicy::LegacyWorkspaceFile,
+        None,
     )
 }
 
@@ -87,9 +109,21 @@ pub(crate) fn build_agent_with_ops_observed(
     options: AgentBuild,
     notification: Option<MiddlewareRef>,
     observation: GraphObservationPolicy,
+    approved_roe_sha256: Option<crate::work_store::Sha256Digest>,
 ) -> Result<Graph, Fail> {
     let name = options.role.clone();
-    build_agent_named(options, name, true, None, None, notification, observation)
+    build_agent_named(
+        options,
+        name,
+        true,
+        None,
+        None,
+        notification,
+        GraphBuildMode {
+            observation,
+            approved_roe_sha256,
+        },
+    )
 }
 
 /// Build a specialist for delegation, with its invocation transcript in graph state.
@@ -107,6 +141,7 @@ pub fn build_delegated_agent_with_kg(
         name,
         kg_context,
         GraphObservationPolicy::LegacyWorkspaceFile,
+        None,
     )
 }
 
@@ -115,6 +150,7 @@ pub(crate) fn build_delegated_agent_with_kg_observed(
     name: &str,
     kg_context: Option<MiddlewareRef>,
     observation: GraphObservationPolicy,
+    approved_roe_sha256: Option<crate::work_store::Sha256Digest>,
 ) -> Result<Graph, Fail> {
     let role = options.role.clone();
     let mut graph = build_agent_named(
@@ -124,7 +160,10 @@ pub(crate) fn build_delegated_agent_with_kg_observed(
         Some(name.to_owned()),
         kg_context,
         None,
-        observation,
+        GraphBuildMode {
+            observation,
+            approved_roe_sha256,
+        },
     )?;
 
     // The parent checkpoint already has prior transcript entries. A child must
@@ -152,7 +191,10 @@ pub fn build_autohunt_agent(options: AgentBuild) -> Result<Graph, Fail> {
         None,
         None,
         None,
-        GraphObservationPolicy::LegacyWorkspaceFile,
+        GraphBuildMode {
+            observation: GraphObservationPolicy::LegacyWorkspaceFile,
+            approved_roe_sha256: None,
+        },
     )
 }
 
@@ -163,7 +205,7 @@ fn build_agent_named(
     delegated_name: Option<String>,
     kg_context: Option<MiddlewareRef>,
     opscontrol_notification: Option<MiddlewareRef>,
-    observation: GraphObservationPolicy,
+    mode: GraphBuildMode,
 ) -> Result<Graph, Fail> {
     let AgentBuild {
         model,
@@ -230,7 +272,11 @@ fn build_agent_named(
                 middleware.push(Arc::new(engagement::EngagementContextMiddleware))
             }
             "time-window" => {
-                middleware.push(Arc::new(time_window::TimeWindowMiddleware::default()))
+                middleware.push(Arc::new(if let Some(digest) = &mode.approved_roe_sha256 {
+                    time_window::TimeWindowMiddleware::requiring_approved_policy(digest.clone())
+                } else {
+                    time_window::TimeWindowMiddleware::default()
+                }))
             }
             "hitl-approval" if hitl::enabled_from_env() => {
                 middleware.push(Arc::new(hitl::HitlApprovalMiddleware::new(role.clone())))
@@ -318,7 +364,7 @@ fn build_agent_named(
                 ));
                 middleware.push(Arc::new(crate::opplan::guard::OpplanCallGuardMiddleware));
             }
-            "event-log" if observation == GraphObservationPolicy::LegacyWorkspaceFile => {
+            "event-log" if mode.observation == GraphObservationPolicy::LegacyWorkspaceFile => {
                 middleware.push(Arc::new(event_log::EventLogMiddleware::new(role.clone())))
             }
             "kg" => {
@@ -331,7 +377,7 @@ fn build_agent_named(
                     crate::run_controls::summarization::RunSummarizationMiddleware::new(
                         SummarizationMiddleware::for_model(backend.clone(), &model_info),
                     );
-                if observation == GraphObservationPolicy::LegacyWorkspaceFile {
+                if mode.observation == GraphObservationPolicy::LegacyWorkspaceFile {
                     summarization = summarization
                         .with_event_log(event_log::EventLogMiddleware::new(role.clone()));
                 }

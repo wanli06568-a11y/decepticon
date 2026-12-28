@@ -17,7 +17,9 @@ LangChain/LangGraph/Deep Agents and runtime clients, not to avoid Pydantic.
 
 ## Source layout
 
-The Python packages use direct package directories, not a `src/` layout:
+Source Compose starts the Quantum server from `runtime/quantum-agent`. The Python
+packages remain for the published path and library use. Those Python packages
+use direct package directories, not a `src/` layout:
 
 ```text
 packages/
@@ -60,10 +62,12 @@ fourth application wheel. Node clients and the Go launcher live under `clients/`
 
 - Shared schemas and extension contracts go in core; keep framework-dependent
   implementations in `decepticon`.
-- Role/slot contracts are in `decepticon_core.contracts.slots`. Default slot
-  factories and assembly are framework code in `agents/middleware_slots.py` and
-  `agents/build.py`. Individual factories may add middleware beyond the slots;
-  a frozen count or old stack diagram is not the full runtime contract.
+- Role/slot contracts are in `decepticon_core.contracts.slots`. Source Quantum
+  assembly reads `runtime/quantum-agent/src/slots.rs` and `slot_contract.json`.
+  Python default slot factories and assembly are framework code in
+  `agents/middleware_slots.py` and `agents/build.py`. Individual factories may
+  add middleware beyond the slots. A frozen count or old stack diagram is not
+  the full runtime contract.
 - Runtime knowledge lives in `decepticon/skills/` and follows the
   [skill schema](skill-schema.md). Business processes live in the workflow catalog.
 - SDK public additions require deliberate re-exports and compatibility review.
@@ -95,7 +99,7 @@ split milestones. A new additive API can warrant a minor release; removing a
 public contract requires compatibility assessment and migration guidance. A patch
 number is not an example of a SemVer minor bump.
 
-The changelog is generated from merged PR metadata by
-`scripts/changelog/sync.py` in a dedicated sync or release PR. Contributors do
-not edit [CHANGELOG.md](../CHANGELOG.md) in feature PRs. A merged change is not
-automatically released.
+Contributors add a Proposed entry with its PR link to
+[CHAGELOG.md](../CHAGELOG.md). A dedicated sync or release PR uses
+`scripts/changelog/sync.py` to correct merged status and fill missing merged
+entries. A merged change is not automatically released.

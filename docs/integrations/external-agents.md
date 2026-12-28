@@ -133,7 +133,14 @@ DECEPTICON_SKIP_BOOT=1 decepticon-mcp --transport stdio
 > RoE is enforced inside that server, not in this process.
 
 The bridge connects to `DECEPTICON_API_URL` (default `http://localhost:2024`).
-Override with `--langgraph-url` or the env var.
+Override with `--langgraph-url` or the env var. For the local Quantum server,
+pass its `DECEPTICON_QUANTUM_API_TOKEN`; the bridge sends it as `x-api-key` only
+to a loopback origin or the Compose `langgraph:2024` service. If you point the
+bridge or CLI at a remote API, set `DECEPTICON_QUANTUM_REMOTE_API_TOKEN`
+explicitly for that server. The local installation token and Compose's
+`LANGGRAPH_API_KEY` alias are not sent to remote URLs by the Rust bridge,
+current TypeScript CLI or Python CLI/MCP clients. Those authenticated clients
+do not follow HTTP redirects, so configure the final API URL directly.
 
 ## 3. OpenClaw
 
@@ -180,8 +187,10 @@ Restart Hermes; the `decepticon` skill and `decepticon_*` tools become available
 
 The conventional `skills/<name>/SKILL.md` path makes the CLI wrapper
 discoverable by skill tooling. Runtime knowledge used inside Decepticon lives
-separately under `packages/decepticon/decepticon/skills/` and uses Skillogy;
-it is not installed into the host coding agent by this command.
+separately under `packages/decepticon/decepticon/skills/`. Source Quantum
+reads that tree in process through `DecepticonSkillsMiddleware`. The Python
+package path can index the same tree with Skillogy. It is not installed into
+the host coding agent by this command.
 
 The skill at `skills/decepticon/` is one canonical AgentSkill
 that loads in **both** OpenClaw and Hermes (same `SKILL.md` format), using

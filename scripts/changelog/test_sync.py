@@ -26,7 +26,7 @@ def row(number, merged="2026-12-16T12:00:00Z", title="Fix [scope]", labels=()):
 def test_before_qualification_requires_clean_history(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    history = tmp_path / "CHANGELOG.md"
+    history = tmp_path / "CHAGELOG.md"
     original = "## [Unreleased]\n\n- Proposed work ([PR #2](url)).\n"
     history.write_text(original)
     source = tmp_path / "merged.json"
@@ -152,6 +152,48 @@ def test_unlabeled_mechanical_sync_does_not_generate_another_sync_entry():
     assert "[PR #71]" in changes.text
 
 
+def test_sync_record_converges_without_premature_merge_claim():
+    old_sync = row(70, title="docs(changelog): sync previous changes")
+    new_sync = row(72, title="docs(changelog): sync current changes", merged=None)
+    original = (
+        "## [Unreleased]\n\n"
+        "- Proposed previous sync ([PR #70](https://github.com/BitterSecurity/Decepticon/pull/70)).\n"
+        "- Changelog sync review for this batch ([PR #72](https://github.com/BitterSecurity/Decepticon/pull/72)).\n"
+    )
+    changes = sync.generate(original, [old_sync, new_sync])
+    assert changes.added == []
+    assert changes.corrected == [70]
+    assert "- Merged previous sync" in changes.text
+    assert "- Changelog sync review for this batch" in changes.text
+    assert sync.generate(changes.text, [old_sync, row(72, title=new_sync["title"])]) == (
+        changes.text,
+        [],
+        [],
+    )
+
+
+def test_existing_proposed_sync_is_not_silently_ignored():
+    original = (
+        "## [Unreleased]\n\n"
+        "- Proposed sync ([PR #80](https://github.com/BitterSecurity/Decepticon/pull/80)).\n"
+    )
+    changes = sync.generate(original, [row(80, title="docs(changelog): sync statuses")])
+    assert changes.corrected == [80]
+    assert changes.text == original.replace("- Proposed ", "- Merged ")
+
+
+def test_missing_future_sync_gets_status_neutral_review_record():
+    original = "## [Unreleased]\n\n"
+    changes = sync.generate(original, [row(2092, title="docs(changelog): sync current statuses")])
+    assert changes.added == [2092]
+    assert changes.corrected == []
+    assert "- Changelog sync review: docs\\(changelog\\): sync current statuses " in changes.text
+    assert "[PR #2092]" in changes.text
+    assert sync.generate(
+        changes.text, [row(2092, title="docs(changelog): sync current statuses")]
+    ) == (changes.text, [], [])
+
+
 def test_rejects_malformed_heading_and_untrusted_url():
     with pytest.raises(ValueError, match="exactly one"):
         sync.generate("## [Unreleased]\n## [Unreleased]\n", [])
@@ -170,6 +212,19 @@ def test_normalizes_title_without_changing_existing_text():
     assert "Fix  " not in output
     assert "\\[scope\\] and path" in output
     assert output.endswith("old\n")
+
+
+def test_architecture_inventory_pr_keeps_its_historical_title():
+    changes = sync.generate(
+        "## [Unreleased]\n\n",
+        [row(1845, title="docs(architecture): record the A1 system map")],
+    )
+    assert changes.added == [1845]
+    assert changes.text == (
+        "## [Unreleased]\n\n"
+        "- docs\\(architecture\\): record the A1 system map "
+        "([PR #1845](https://github.com/BitterSecurity/Decepticon/pull/1845)).\n"
+    )
 
 
 def test_corrects_only_merged_unreleased_proposals_and_preserves_exact_history():
@@ -209,4 +264,4 @@ def test_corrects_existing_entry_without_adding_it_twice():
 def test_repository_keeps_one_root_changelog() -> None:
     root = Path(__file__).resolve().parents[2]
     histories = sorted(path.name for path in root.iterdir() if "gelog" in path.name.lower())
-    assert histories == ["CHANGELOG.md"]
+    assert histories == ["CHAGELOG.md"]
