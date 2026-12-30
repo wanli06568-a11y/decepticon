@@ -194,7 +194,18 @@
         "openrouter/mistralai/mistral-large-2512",
         "openrouter/mistralai/mistral-small-2603",
         "openrouter/z-ai/glm-5.2",
-        "openrouter/z-ai/glm-5-turbo"
+        "openrouter/z-ai/glm-5-turbo",
+        "openai/gpt-6.2-sol",
+        "openai/gpt-6.2-astra",
+        "openai/gpt-6.3-astra",
+        "anthropic/claude-opus-5-6",
+        "anthropic/claude-sonnet-5-6",
+        "gemini/gemini-4-argon",
+        "gemini/gemini-4-neon",
+        "gemini/gemini-helium",
+        "anthropic/claude-fable-5-2",
+        "mistral/mistral-5-flash",
+        "mistral/mistral-5-nano"
       ],
       "routes": [
         {
@@ -2029,7 +2040,7 @@
     }
   },
   "cli": {
-    "path": "clients/cli/src/commands/currentProdModels.ts",
+    "path": "clients/tui/src/commands/currentProdModels.ts",
     "groups": {
       "Current prod / anthropic": [
         "anthropic/claude-fable-5-1",

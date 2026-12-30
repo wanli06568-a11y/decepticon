@@ -13,6 +13,9 @@ fn binary() -> PathBuf {
 fn cli(args: &[&str]) -> std::process::Output {
     Command::new(binary())
         .args(args)
+        .env("QUANTUM_ASSISTANT_JOURNAL_KEY_HEX", "11".repeat(32))
+        .env("QUANTUM_STORE_JOURNAL_KEY_HEX", "22".repeat(32))
+        .env("QUANTUM_CRON_AUTH_KEY_HEX", "33".repeat(32))
         .output()
         .expect("run python_checkpoint_migrate")
 }
@@ -86,6 +89,14 @@ fn v222_retry_uuid_count_is_refused_before_target_connection() {
     }
     let retry = include_bytes!("fixtures/v222_retry_uuid_protocol2.pckl");
     fs::write(source.join(".langgraph_retry_counter.pckl"), retry).unwrap();
+    let preflight = cli(&["preflight", source.to_str().unwrap()]);
+    assert!(!preflight.status.success());
+    assert!(
+        String::from_utf8_lossy(&preflight.stderr)
+            .contains(".langgraph_retry_counter.pckl contains unmapped data"),
+        "{}",
+        String::from_utf8_lossy(&preflight.stderr)
+    );
     let output = cli(&[
         "migrate",
         source.to_str().unwrap(),
@@ -101,6 +112,36 @@ fn v222_retry_uuid_count_is_refused_before_target_connection() {
     assert_eq!(
         fs::read(source.join(".langgraph_retry_counter.pckl")).unwrap(),
         retry
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn preflight_decodes_a_stopped_official_source_without_a_target() {
+    let dir = tempfile::tempdir().unwrap();
+    let empty_dict = b"\x80\x02}q\x00.";
+    let ops = include_bytes!("fixtures/v222_custom_disabled_cron_ops.pckl");
+    for name in [
+        ".langgraph_checkpoint.1.pckl",
+        ".langgraph_checkpoint.2.pckl",
+        ".langgraph_checkpoint.3.pckl",
+        ".langgraph_retry_counter.pckl",
+        "store.pckl",
+        "store.vectors.pckl",
+    ] {
+        fs::write(dir.path().join(name), empty_dict).unwrap();
+    }
+    fs::write(dir.path().join(".langgraph_ops.pckl"), ops).unwrap();
+    let output = cli(&["preflight", dir.path().to_str().unwrap()]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(String::from_utf8_lossy(&output.stdout).contains("target was not contacted"));
+    assert_eq!(
+        fs::read(dir.path().join(".langgraph_ops.pckl")).unwrap(),
+        ops
     );
 }
 
@@ -279,7 +320,7 @@ ops_path.write_bytes(pickle.dumps(ops, protocol=2))
 
 #[cfg(target_os = "linux")]
 #[test]
-fn official_item_store_stays_unsupported_before_target_connection() {
+fn official_item_store_preflights_before_target_connection() {
     let dir = tempfile::tempdir().unwrap();
     let source = dir.path().join("source");
     let script = r#"
@@ -303,6 +344,19 @@ for name in ('.langgraph_checkpoint.1.pckl', '.langgraph_checkpoint.2.pckl',
     );
     let item_bytes = include_bytes!("fixtures/v222_item_store_protocol2.pckl");
     fs::write(source.join("store.pckl"), item_bytes).unwrap();
+    let source_bytes = || {
+        fs::read_dir(&source)
+            .unwrap()
+            .map(|entry| {
+                let path = entry.unwrap().path();
+                (
+                    path.file_name().unwrap().to_owned(),
+                    fs::read(path).unwrap(),
+                )
+            })
+            .collect::<std::collections::BTreeMap<_, _>>()
+    };
+    let before = source_bytes();
     let output = cli(&[
         "migrate",
         source.to_str().unwrap(),
@@ -310,11 +364,57 @@ for name in ('.langgraph_checkpoint.1.pckl', '.langgraph_checkpoint.2.pckl',
     ]);
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
+    // Valid Item data passed auxiliary preflight; this minimal test's empty
+    // assistant roster is deliberately insufficient for a full migration.
     assert!(
-        stderr.contains("store.pckl contains unmapped data"),
+        stderr.contains("ops assistants or versions differ from the v2.2.2 system seeds"),
         "{stderr}"
     );
-    assert_eq!(fs::read(source.join("store.pckl")).unwrap(), item_bytes);
+    assert_eq!(source_bytes(), before);
+
+    let nonempty = Command::new("python3").args(["-c", "import pickle,sys; open(sys.argv[1], 'wb').write(pickle.dumps({'unknown': 1}, protocol=2))", source.join("store.vectors.pckl").to_str().unwrap()]).status().unwrap();
+    assert!(nonempty.success());
+    let vector_before = source_bytes();
+    let refused = cli(&[
+        "migrate",
+        source.to_str().unwrap(),
+        "postgresql://synthetic@127.0.0.1:1/absent",
+    ]);
+    assert!(!refused.status.success());
+    assert!(
+        String::from_utf8_lossy(&refused.stderr)
+            .contains("store.vectors.pckl contains unmapped data")
+    );
+    assert_eq!(source_bytes(), vector_before);
+    fs::write(
+        source.join("store.vectors.pckl"),
+        before
+            .get(&std::ffi::OsString::from("store.vectors.pckl"))
+            .unwrap(),
+    )
+    .unwrap();
+
+    let nonempty = Command::new("python3").args(["-c", "import pickle,sys; open(sys.argv[1], 'wb').write(pickle.dumps({'unknown': 1}, protocol=2))", source.join(".langgraph_retry_counter.pckl").to_str().unwrap()]).status().unwrap();
+    assert!(nonempty.success());
+    let retry_before = source_bytes();
+    let refused = cli(&[
+        "migrate",
+        source.to_str().unwrap(),
+        "postgresql://synthetic@127.0.0.1:1/absent",
+    ]);
+    assert!(!refused.status.success());
+    assert!(
+        String::from_utf8_lossy(&refused.stderr)
+            .contains(".langgraph_retry_counter.pckl contains unmapped data")
+    );
+    assert_eq!(source_bytes(), retry_before);
+    fs::write(
+        source.join(".langgraph_retry_counter.pckl"),
+        before
+            .get(&std::ffi::OsString::from(".langgraph_retry_counter.pckl"))
+            .unwrap(),
+    )
+    .unwrap();
 
     let mut malformed = item_bytes.to_vec();
     let key_field = malformed
@@ -464,6 +564,129 @@ fn migrate_refuses_a_live_writer_cwd() {
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("SOURCE is live"), "{stderr}");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn migrate_decodes_duplicate_versions_before_target_connection() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("source");
+    let fixture = r#"
+import pickle, sys
+from datetime import datetime, timezone
+from pathlib import Path
+from uuid import UUID, uuid5
+root = Path(sys.argv[1]); root.mkdir()
+graphs = 'decepticon recon autohunt soundwave exploit finding_verifier finding_reporter postexploit analyst reverser contract_auditor cloud_hunter ad_operator phisher mobile_operator wireless_operator osint_operator iot_operator ics_operator forensicator supply_chain_operator'.split()
+namespace = UUID('6ba7b821-9dad-11d1-80b4-00c04fd430c8')
+now = datetime(2026, 12, 28, tzinfo=timezone.utc)
+assistants, versions = [], []
+for graph in graphs:
+    name = 'verifier' if graph == 'finding_verifier' else graph
+    row = {'assistant_id': uuid5(namespace, graph), 'graph_id': graph,
+           'config': {}, 'context': {}, 'metadata': {'created_by': 'system'},
+           'name': name, 'description': None, 'version': 1, 'created_at': now}
+    versions.append(row)
+    assistants.append(dict(row, updated_at=now))
+versions.append(dict(versions[0]))
+ops = {'runs': [], 'threads': [], 'assistants': assistants,
+       'assistant_versions': versions, 'crons': []}
+for name, value in {'.langgraph_ops.pckl': ops,
+                    '.langgraph_checkpoint.1.pckl': {},
+                    '.langgraph_checkpoint.2.pckl': {},
+                    '.langgraph_checkpoint.3.pckl': {},
+                    '.langgraph_retry_counter.pckl': {},
+                    'store.pckl': {}, 'store.vectors.pckl': {}}.items():
+    (root / name).write_bytes(pickle.dumps(value, protocol=2))
+"#;
+    assert!(
+        Command::new("python3")
+            .args(["-c", fixture, source.to_str().unwrap()])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let before = fs::read(source.join(".langgraph_ops.pckl")).unwrap();
+    let output = cli(&[
+        "migrate",
+        source.to_str().unwrap(),
+        "postgresql://pcm:pcm@127.0.0.1:1/absent",
+    ]);
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!stderr.contains("decode failed"), "{stderr}");
+    assert!(stderr.contains("error connecting to server"), "{stderr}");
+    assert_eq!(
+        fs::read(source.join(".langgraph_ops.pckl")).unwrap(),
+        before
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn migrate_refuses_nested_assistant_nul_before_target_connection() {
+    let dir = tempfile::tempdir().unwrap();
+    let fixture = r#"
+import pickle, sys
+from datetime import datetime, timezone
+from pathlib import Path
+from uuid import UUID, uuid5
+root = Path(sys.argv[1]); root.mkdir()
+graphs = 'decepticon recon autohunt soundwave exploit finding_verifier finding_reporter postexploit analyst reverser contract_auditor cloud_hunter ad_operator phisher mobile_operator wireless_operator osint_operator iot_operator ics_operator forensicator supply_chain_operator'.split()
+namespace = UUID('6ba7b821-9dad-11d1-80b4-00c04fd430c8')
+now = datetime(2026, 12, 28, tzinfo=timezone.utc)
+assistants, versions = [], []
+for graph in graphs:
+    name = 'verifier' if graph == 'finding_verifier' else graph
+    row = {'assistant_id': uuid5(namespace, graph), 'graph_id': graph,
+           'config': {}, 'context': {}, 'metadata': {'created_by': 'system'},
+           'name': name, 'description': None, 'version': 1, 'created_at': now}
+    versions.append(row)
+    assistants.append(dict(row, updated_at=now))
+if sys.argv[2] == 'current':
+    assistants[0]['config'] = {'nested': [{'key\x00name': 'value'}]}
+else:
+    versions[0]['name'] = 'name\x00suffix'
+ops = {'runs': [], 'threads': [], 'assistants': assistants,
+       'assistant_versions': versions, 'crons': []}
+for name, value in {'.langgraph_ops.pckl': ops,
+                    '.langgraph_checkpoint.1.pckl': {},
+                    '.langgraph_checkpoint.2.pckl': {},
+                    '.langgraph_checkpoint.3.pckl': {},
+                    '.langgraph_retry_counter.pckl': {},
+                    'store.pckl': {}, 'store.vectors.pckl': {}}.items():
+    (root / name).write_bytes(pickle.dumps(value, protocol=2))
+"#;
+    for kind in ["current", "version"] {
+        let source = dir.path().join(kind);
+        assert!(
+            Command::new("python3")
+                .args(["-c", fixture, source.to_str().unwrap(), kind])
+                .status()
+                .unwrap()
+                .success()
+        );
+        let before = fs::read(source.join(".langgraph_ops.pckl")).unwrap();
+        let output = cli(&[
+            "migrate",
+            source.to_str().unwrap(),
+            "postgresql://pcm:pcm@127.0.0.1:1/absent",
+        ]);
+        assert!(!output.status.success());
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("assistant JSON contains NUL unsupported by PostgreSQL JSONB"),
+            "{kind}: {stderr}"
+        );
+        assert!(
+            !stderr.contains("error connecting to server"),
+            "{kind}: {stderr}"
+        );
+        assert_eq!(
+            fs::read(source.join(".langgraph_ops.pckl")).unwrap(),
+            before
+        );
+    }
 }
 
 #[cfg(target_os = "linux")]
