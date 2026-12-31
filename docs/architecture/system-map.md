@@ -1,9 +1,18 @@
 # A1 system map
 
-Status: Stage A1 inventory of the current product. Grounding revision
+Status: historical Stage A1 product inventory. Grounding revision
 `64c91b441d1dadbc489267aa70fb20b0f116ae60`. This document extends the
 existing maps listed below. It does not replace them, and it does not
 start A2 or later stages.
+
+This is a historical inventory at the grounding revision, not a live topology
+report. In source `main` on 2026-12-30, the default Compose service named
+`langgraph` starts `decepticon-quantum-server` from the Quantum image, the
+interactive client lives under `clients/tui`, and the separate public-web
+image check has been removed. Published v2.2.2 still uses Python LangGraph.
+Use [the distribution contract](oss-distribution-contract.md) for the target
+install and client boundary, and [the release gate](../../GOAL.md) for what
+remains unverified.
 
 The migration design names this stage
 [A1 System map](rust-quantum-migration-design.md): inventory entry points,
@@ -117,6 +126,7 @@ runtime alive.
 | `scripts/install.sh` | Bash installer | Same installer; artifacts become Rust default images | Fresh Unix/macOS/WSL installs | required |
 | `scripts/install.ps1` | PowerShell installer | Same installer | Fresh Windows installs | required |
 | Launcher binary `decepticon` | Go `clients/launcher` | Same launcher as client adapter; Compose default image becomes Quantum | Install, update, every operator command | required |
+| `decepticon version` | Go launcher | Same version readout as `--version` | Operators, install checks | required |
 | `decepticon onboard` | Go launcher | Same, plus v3.0.0 migrate-or-fresh prompt at A4 | First start, explicit onboard | required |
 | `decepticon update` | Go launcher | Same | Operator, launch-time AUTO_UPDATE | required |
 | `clients/launcher/internal/migrate` | Go start-time steps | Same, plus A4 data migration | Every `decepticon start` | required |
@@ -242,6 +252,7 @@ Every registered launcher command on this revision:
 | `status` | Service status |
 | `logs` | Follow service logs |
 | `doctor` | Installation diagnosis |
+| `version` | Print the installed launcher version |
 | `kg-health` | Knowledge-graph health |
 | `onboard` | First-run configuration |
 | `update` | Apply a release |
