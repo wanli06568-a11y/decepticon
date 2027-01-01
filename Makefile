@@ -146,7 +146,7 @@ dogfood: launcher
 	@{ \
 	  echo '# Dogfood-owned. Later launcher rebuilds use the checkout as the build context.'; \
 	  echo 'services:'; \
-	  for svc in litellm sandbox rea-mcp langgraph cli c2-sliver skillogy openshell-gateway-init openshell-gateway; do \
+	  for svc in litellm openshell-sandbox-image rea-mcp langgraph cli c2-sliver skillogy openshell-gateway-init openshell-gateway; do \
 	    echo "  $$svc:"; \
 	    echo '    build:'; \
 	    echo '      context: "$(CURDIR)"'; \
@@ -169,7 +169,7 @@ dogfood: launcher
 	BHCE_NEO4J_PASSWORD=decepticon-render-only-placeholder \
 	BHCE_DEFAULT_ADMIN_PASSWORD=decepticon-render-only-placeholder \
 	BHCE_JWT_SIGNING_KEY=decepticon-render-only-placeholder \
-	$(COMPOSE) --profile cli --profile openshell build
+	$(COMPOSE) --profile cli build
 	@echo ""
 	@echo "[dogfood] Launching ./$(LAUNCHER_BIN) (DECEPTICON_HOME=$(DOGFOOD_HOME))"
 	@echo ""
@@ -214,9 +214,8 @@ smoke:
 	@echo "  Run dogfood:  make dogfood"
 
 # ── OpenShell gateway (standing compute boundary) ────────────────
-## Bring the stack up WITH the standing OpenShell gateway (profile: openshell),
-## so the default `openshell` sandbox provider can admit engagements. Pick the
-## compute engine with ENGINE=:
+## Bring the stack up with the OpenShell gateway on a chosen compute engine.
+## Every stack runs the gateway; this target only selects ENGINE=:
 ##   make openshell-up                 # ENGINE=docker (default; see threat note)
 ##   make openshell-up ENGINE=podman   # rootless boundary (recommended)
 ## Full guide + trade-offs: docs/deploy/openshell-gateway.md
@@ -231,9 +230,8 @@ ifeq ($(ENGINE),podman)
 	[ -S "$$sock" ] || { echo "podman user socket not found at $$sock (systemctl --user start podman.socket)"; exit 1; }; \
 	data="$${OPENSHELL_DATA_DIR:-$$HOME/.decepticon/openshell}"; \
 	mkdir -p "$$data/tls"; \
-	auth=false; [ "$${DECEPTICON_OPENSHELL_ALLOW_UNAUTHENTICATED:-}" = "1" ] && auth=true; \
-	sed -e "s#@DATA@#$$data#g" -e "s#allow_unauthenticated_users = false#allow_unauthenticated_users = $$auth#" containers/openshell/gateway.podman.toml > "$$data/gateway.toml"; \
-	echo "[openshell] ENGINE=podman  socket=$$sock  data=$$data  unauthenticated=$$auth"; \
+	sed "s#@DATA@#$$data#g" containers/openshell/gateway.podman.toml > "$$data/gateway.toml"; \
+	echo "[openshell] ENGINE=podman  socket=$$sock  data=$$data"; \
 	DOCKER_HOST="unix://$$sock" \
 	OPENSHELL_COMPUTE_SOCK="$$sock" \
 	OPENSHELL_PODMAN_SOCKET="$$sock" \
@@ -242,23 +240,17 @@ ifeq ($(ENGINE),podman)
 	OPENSHELL_GATEWAY_USERNS="keep-id" \
 	OPENSHELL_DATA_DIR="$$data" \
 	DECEPTICON_OPENSHELL_ENDPOINT="openshell-gateway:8080" \
-	$(COMPOSE) --profile openshell up -d
+	$(COMPOSE) up -d
 else
 	@echo "[openshell] ENGINE=docker  (gateway holds the Docker socket — run the daemon rootless or use ENGINE=podman; see docs/deploy/openshell-gateway.md)"
-	@auth=false; [ "$${DECEPTICON_OPENSHELL_ALLOW_UNAUTHENTICATED:-}" = "1" ] && auth=true; \
-	toml="$$HOME/.decepticon/openshell/gateway.docker.toml"; \
-	mkdir -p "$$(dirname "$$toml")"; \
-	sed "s#allow_unauthenticated_users = false#allow_unauthenticated_users = $$auth#" containers/openshell/gateway.docker.toml > "$$toml"; \
-	echo "[openshell] ENGINE=docker  unauthenticated=$$auth  toml=$$toml"; \
-	OPENSHELL_GATEWAY_TOML="$$toml" \
-	DECEPTICON_OPENSHELL_ENDPOINT="openshell-gateway:8080" \
-	$(COMPOSE) --profile openshell up -d
+	@DECEPTICON_OPENSHELL_ENDPOINT="openshell-gateway:8080" \
+	$(COMPOSE) up -d
 
 endif
 
-## Tear down the openshell-profile stack (keeps the JWT/data dir).
+## Tear down the stack (keeps the gateway data dir).
 openshell-down:
-	$(COMPOSE) --profile openshell down --remove-orphans
+	$(COMPOSE) down --remove-orphans
 
 # ── Development (build the thing being released) ─────────────────
 
@@ -284,7 +276,7 @@ cli-dev: infra
 # (smoke + dogfood) keeps ``$(COMPOSE)`` to mirror what end users run.
 infra:
 	@echo "[infra] Ensuring backend services are running..."
-	@$(COMPOSE_DEV) up -d --build postgres neo4j litellm langgraph sandbox
+	@$(COMPOSE_DEV) up -d --build postgres neo4j litellm langgraph
 
 # ── Quality gates ────────────────────────────────────────────────
 

@@ -27,12 +27,21 @@ Complete installation, authentication, and configuration reference.
 | Requirement | Minimum | Recommended |
 |-------------|---------|-------------|
 | OS | Linux (x86_64, arm64), macOS (arm64, x86_64), WSL2 on Windows | Ubuntu 22.04+ / Kali 2024+ / macOS 14+ / WSL2 with Ubuntu or Kali |
-| Container runtime | Docker Engine 24+ with Compose v2 **OR** Podman 4.4+ with `podman compose` **OR** nerdctl with compose plugin | Docker Desktop / Colima / Podman Desktop |
+| Container runtime | Docker Engine 24+ with Compose v2 **OR** Podman 4.4+ with `podman compose` **OR** nerdctl with compose plugin | Docker Desktop / Podman Desktop |
 | RAM | 8 GB | 16 GB |
 | Disk | 10 GB free | 20 GB free |
 | Network | Outbound HTTPS | Low-latency connection |
 
 Docker is the only hard dependency. Everything else runs in containers.
+
+**Colima on macOS.** With Colima 0.10.3 and a virtiofs home share,
+[v2.2.2 can fail to start](https://github.com/BitterSecurity/Decepticon/issues/2138)
+when Compose mounts `$DECEPTICON_HOME/run/ops.sock`. The host can report
+`opscontrol_socket: ok` even when the Linux VM cannot use the Unix socket
+through the share. If the mount fails with `operation not supported`, check
+the active Docker context and Colima mount type before changing workspace
+permissions. A regular file at that path cannot carry socket traffic.
+Keep the control socket private. Do not expose it over TCP.
 
 ### Supported environments
 
@@ -557,7 +566,7 @@ decepticon
 - LiteLLM routes `auth/*` through `claude_code_handler.py`
 - The handler reads OAuth tokens from `~/.claude/.credentials.json`
 - Requests hit `api.anthropic.com` with Bearer auth + Claude Code headers
-- Tokens auto-refresh when expired using the stored refresh token
+- Only Claude Code on the host renews tokens. Restart the proxy after renewal.
 - Fallback models stay on API-key provider for redundancy
 
 **Alternative token sources (in priority order):**
@@ -617,12 +626,9 @@ decepticon
   `DECEPTICON_AUTH_CHATGPT=true`.
 - `docker-compose.yml` mounts the host's Codex CLI credential file
   (`~/.codex/auth.json`) into the LiteLLM container at
-  `/root/.codex/auth.json` (read-write, so the in-container refresh path
-  can persist rotated tokens back to the host).
-- The `auth/` handler reads and writes the same `auth.json` the Codex CLI
-  itself uses, so a host-side `codex login` is visible to the running
-  container without a restart, and a refresh inside the container is
-  visible to the host CLI on the next call.
+  `/run/decepticon/codex.auth.json` (read-only).
+- Only the host CLI rotates credentials. Restart the proxy after a host
+  login because an atomic file replacement may leave the old mount visible.
 
 **Setup:**
 
@@ -1165,9 +1171,9 @@ cat ~/.claude/.credentials.json | python3 -c "import sys,json; d=json.load(sys.s
 **ChatGPT OAuth: missing or expired auth**
 
 The Decepticon `auth/` ChatGPT handler reads the Codex CLI credential
-store at `~/.codex/auth.json`. If the file is missing or the refresh
-token is rejected, run `codex login` on the host and retry. The handler
-picks up the refreshed file automatically (no container restart needed).
+store at `~/.codex/auth.json`. Run `codex login` on the host and restart
+the proxy. Recreate the service if the credential file was previously
+missing or the selected account path changed.
 
 **SuperGrok: missing or expired auth**
 

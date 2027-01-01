@@ -183,6 +183,26 @@ install as `linux`. The Python client can also include the CPU architecture
 (`client.arch`) and Python version (`client.py`). Both fields are absent
 from the local preview. The OS family excludes the OS version.
 
+### Measurement limits
+
+The schema accepts `engagement.start`, `engagement.end` and `agent.turn`.
+The current clients do not reliably emit those events. Do not divide findings,
+successful runs or responses by the number of engagement starts. A missing
+end event does not establish abandonment. See [#2094](https://github.com/BitterSecurity/Decepticon/issues/2094).
+
+* Report call and response counts separately by client version and time window.
+  One session can issue multiple calls or retries. A first observed call is
+  evidence of activity, not the time when setup started or completed.
+* The launcher asks about telemetry near the end of onboarding. Failures before
+  consent are unobserved. The current data cannot measure setup conversion.
+* Count returning installation IDs separately from returning people. A new ID
+  after a reset can make a returning installation look new. Opt-outs and lost
+  batches can make activity look absent.
+
+Before using a lifecycle event as a denominator, verify it in a released
+version with known start, resume, completion, error and cancellation cases.
+Check for duplicate starts and unmatched ends in that same version cohort.
+
 ### Example (basic telemetry events)
 
 ```json
@@ -299,6 +319,13 @@ content type.
 Failures (offline, gateway down) are silently dropped — telemetry never blocks
 or breaks an engagement. The gateway holds the analytics backend credential, so
 the OSS client only ever knows the public endpoint URL.
+
+The Python exporter keeps per-instance counts of events discarded on queue
+overflow, encoding errors, HTTP 4xx or 5xx responses, and other transport
+failures. `BatchExporter.loss_counts()` returns an in-memory snapshot. These
+counts reset with the exporter and are never included in `telemetry.drop` or
+uploaded. They count client-side failures and cannot establish whether a server
+received a request before a timeout.
 
 See `telemetry-gateway/README.md` for the gateway, and
 `docs/design/2026-06-20-telemetry-data-collection-design.md` for the full design.
