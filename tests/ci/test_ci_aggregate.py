@@ -330,11 +330,17 @@ class CiAggregateTests(unittest.TestCase):
             ("assets/logo.svg", False, False),
             (".gitignore", False, False),
             ("clients/desktop/src/app.tsx", True, True),
+            ("clients/tui/package.json", True, True),
+            ("clients/launcher/go.mod", True, True),
+            ("crates/example/Cargo.toml", True, True),
+            ("packages/example/pyproject.toml", True, True),
             ("runtime/quantum-agent/src/work_service.rs", True, True),
             ("scripts/desktop/package-windows.ps1", True, True),
             ("package.json", True, True),
             ("package-lock.json", True, True),
+            (".github/workflows/desktop-boundary.yml", True, True),
             (".github/workflows/desktop-windows-package.yml", True, True),
+            ("tests/ci/test_desktop_boundary.py", True, True),
             (".github/workflows/security.yml", False, True),
             (".github/workflows/ci.yml", True, True),
             ("packages/decepticon/README.md", False, True),
@@ -403,7 +409,7 @@ class CiAggregateTests(unittest.TestCase):
     def test_reusable_qualifications_preserve_exact_revision_and_manual_runs(self) -> None:
         workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
         for job, filename in (
-            ("desktop-qualification", "desktop-windows-package.yml"),
+            ("desktop-qualification", "desktop-boundary.yml"),
             ("security-qualification", "security.yml"),
             ("work-store-qualification", "work-store-windows.yml"),
             ("work-attach-qualification", "work-attach-windows.yml"),
@@ -421,7 +427,7 @@ class CiAggregateTests(unittest.TestCase):
         desktop = workflow["jobs"]["desktop-qualification"]
         self.assertEqual(desktop["with"]["target_sha"], "${{ github.sha }}")
         called = yaml.load(
-            (ROOT / ".github/workflows/desktop-windows-package.yml").read_text(),
+            (ROOT / ".github/workflows/desktop-boundary.yml").read_text(),
             Loader=yaml.BaseLoader,
         )
         for trigger in ("workflow_call", "workflow_dispatch"):

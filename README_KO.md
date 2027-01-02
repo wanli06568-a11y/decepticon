@@ -71,6 +71,8 @@
 
 ## 설치
 
+> 기존 OSS 웹 대시보드의 일반 지원이 종료되었습니다. OSS에서는 터미널 인터페이스를 지원합니다. [보안 업데이트 범위](SECURITY.md#legacy-oss-web-dashboard)
+
 **필수 조건** — [Docker](https://docs.docker.com/get-docker/)와 Compose v2가 필요합니다. 설치 전에 Docker를 실행하세요.
 
 **macOS, Linux 또는 WSL2**
@@ -170,7 +172,7 @@ AI 해킹 도구 데모에서 nmap을 실행하고 보고서를 출력하는 장
 | 작동 방식 | [아키텍처](docs/architecture.md) · [에이전트](docs/agents.md) · [지식 그래프](docs/knowledge-graph.md) · [인게이지먼트 흐름](docs/engagement-workflow.md) |
 | 구성 | [모델과 제공업체](docs/models.md) · [스킬](docs/skills.md) · [확장](docs/design/extension-contract.md) · [코딩 에이전트](skills/decepticon/SKILL.md) |
 | 기능 | [REA와 Ghidra](docs/features/rea-reversing.md) · [Blue Cell](docs/features/blue-cell.md) · [Offensive Vaccine](docs/offensive-vaccine.md) |
-| 프로젝트 | [전체 문서](docs/README.md) · [로드맵](docs/v3-parity.md) · [변경 이력](CHAGELOG.md) · [기여하기](CONTRIBUTING.md) · [보안](SECURITY.md) |
+| 프로젝트 | [전체 문서](docs/README.md) · [로드맵](docs/v3-parity.md) · [변경 이력](CHANGELOG.md) · [기여하기](CONTRIBUTING.md) · [보안](SECURITY.md) |
 
 <p align="center">
 <a href="CONTRIBUTING.md"><picture><source media="(max-width: 760px)" srcset="assets/readme/decepticon-contribute-ko-compact.webp"><img align="top" src="assets/readme/decepticon-contribute-ko.webp" width="32%" alt="기여하기"></picture></a>
@@ -216,7 +218,7 @@ Red는 생성 시 운영자가 검토한 `plan/roe.json`의 기계 판독 범위
 <details>
 <summary><strong>릴리스와 소스 버전의 차이</strong></summary>
 
-[최신 OSS 릴리스](https://github.com/BitterSecurity/Decepticon/releases/latest)는 CLI와 Docker Compose 스택을 제공합니다. v2.2.2는 LangGraph와 선택형 [웹 대시보드](https://github.com/BitterSecurity/Decepticon/blob/v2.2.2/docs/web-dashboard.md)를 포함합니다. 현재 `main`은 Quantum Agent를 사용하고 웹 대시보드는 제거됐습니다. Desktop과 모바일 앱은 설치 프로그램에 포함되지 않습니다.
+[최신 OSS 릴리스 v3.0.0](https://github.com/BitterSecurity/Decepticon/releases/tag/v3.0.0)은 Quantum Agent를 사용하는 터미널 CLI와 Docker Compose 스택을 제공합니다. 이전 v2.2.2에는 선택형 [웹 대시보드](https://github.com/BitterSecurity/Decepticon/blob/v2.2.2/docs/web-dashboard.md)가 있었지만, v3.0.0에는 웹 대시보드와 `/web` 명령이 없습니다. Desktop과 모바일 앱도 OSS 설치 프로그램에 포함되지 않습니다.
 
 </details>
 
@@ -295,7 +297,7 @@ Red는 생성 시 운영자가 검토한 `plan/roe.json`의 기계 판독 범위
 
 1. **Decepticon을 Rust로 이식.** 진행 중입니다. 설치 가능한 릴리스는 여전히 Python CLI와 Compose 스택입니다. 현재 `main`의 Compose는 Quantum 이미지를 사용합니다.
 2. **에이전트 런타임을 Quantum Agent로 이전.** Rust 이식과 같은 컷오버입니다. 두 번째 재작성이 아닙니다. [v3.0.0 동등성 게이트](https://github.com/BitterSecurity/Decepticon/issues/1254)로 추적합니다. 배포된 `v2.2.2`는 Python LangGraph를 사용합니다. 전환 완료 여부는 [검증 현황](docs/v3-parity.md)에서 확인할 수 있습니다.
-3. **데스크톱 앱 출시.** `clients/desktop`의 Tauri 워크 셸은 Rust `work_server`에 붙습니다. 인스톨러에 없습니다. 현재 OSS 런타임은 그 셸에서 intake 턴에 응답하거나 실행을 승인하지 않습니다.
+3. **데스크톱 앱 출시.** 데스크톱 앱은 비공개로 개발하며 설치 파일만 공개할 예정입니다. Rust 작업 서비스는 오픈소스로 유지합니다.
 4. **모바일 앱 출시.** 공개 트리에서 시작되지 않았습니다. `clients/mobile`도, 모바일 저장소도 없습니다.
 5. **Decepticon과 AutoBot 통합.** 비인간, AI 네이티브 보안 시스템입니다. 메커니즘은 일회성 보고서가 아니라 지속적인 공방 상호작용입니다. [AutoBot](https://github.com/BitterSecurity/AutoBot)은 별도의 프리릴리스 프로젝트입니다. Quantum의 `autobot` 등록은 조건부이며 실제 모델을 사용한 검증이 남아 있습니다 ([#1301](https://github.com/BitterSecurity/Decepticon/issues/1301)).
 

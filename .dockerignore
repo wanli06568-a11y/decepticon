@@ -35,6 +35,12 @@
 
 # ── Agent tooling state ─────────────────────────────────────
 .codex
+**/.agents
+**/.audit
+docs/superpowers
+benchmark/results/XBEN-*-24/????????_??????
+GOAL.md
+service-harness.toml
 .entire
 CLAUDE.md
 **/.omc
@@ -46,7 +52,7 @@ CLAUDE.md
 **/npm-debug.log*
 
 # ── Heavy directories not needed by any Dockerfile ──────────
-# (skills/ IS needed by langgraph.Dockerfile — do not exclude)
+# Skills are copied into the Quantum agent image — do not exclude them.
 reference
 assets
 tests

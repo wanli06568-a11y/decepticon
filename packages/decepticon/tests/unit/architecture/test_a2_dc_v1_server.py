@@ -13,7 +13,7 @@ from pathlib import Path
 def _repo_root() -> Path:
     here = Path(__file__).resolve()
     for parent in here.parents:
-        if (parent / "GOAL.md").is_file() and (parent / "docs").is_dir():
+        if (parent / "docs/architecture/GOAL.md").is_file():
             return parent
     raise RuntimeError("repository root not found")
 
@@ -40,7 +40,7 @@ def test_dc_v1_server_record_is_linked_and_lists_routes() -> None:
     ):
         assert needle in text
     for relative in (
-        "GOAL.md",
+        "docs/architecture/GOAL.md",
         "docs/architecture/rust-quantum-migration-design.md",
         "docs/architecture/runtime-contract.md",
         "docs/architecture/dc-v1-contract.md",
@@ -70,5 +70,5 @@ def test_quantum_preview_mounts_dc_v1_and_default_compose_starts_quantum() -> No
     assert "langgraph dev" not in compose
     assert "containers/quantum-agent.Dockerfile" in compose
     assert "decepticon-quantum-server" in quantum_compose
-    changelog = (ROOT / "CHAGELOG.md").read_text(encoding="utf-8")
+    changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
     assert "`/dc/v1` first server stage" not in changelog

@@ -3,13 +3,15 @@
 Start with the maintained guides below. Design notes, proposals, and dated
 verification records describe their own revision; they are not installation
 instructions or evidence that a change has shipped. Released behavior is recorded
-in the root [CHAGELOG.md](../CHAGELOG.md).
+in the root [CHANGELOG.md](../CHANGELOG.md).
 
 ## Use Decepticon
 
 | Task | Guide |
 | --- | --- |
 | Install and start | [Getting started](getting-started.md), [setup](setup-guide.md) |
+| Review data sharing | [Telemetry and consent](../TELEMETRY.md), [retention and deletion requests](../TELEMETRY.md#where-it-goes-and-for-how-long) |
+| Review retained files | [Local data after uninstall](cli-reference.md#local-data-after-uninstall) |
 | Use the terminal | [CLI reference](cli-reference.md), [runtime controls](runtime-controls.md) |
 | Operate an engagement | [Engagement workflow](engagement-workflow.md), [RoE provisioning](roe-provisioning.md) |
 | Observe Blue Cell | [Blue Cell](features/blue-cell.md) |
@@ -49,7 +51,7 @@ Business processes use `WORKFLOW.md` under the framework workflow catalog.
 | `runtime/quantum-agent/` | Quantum Agent server, `work_server`, and MCP binary |
 | `clients/launcher/` | Installed Go launcher |
 | `clients/tui/` | Interactive Ink terminal UI |
-| `clients/desktop/` | Tauri work shell; not in the OSS installer |
+| Desktop (separate private repository) | Public distribution is limited to installers |
 | `clients/shared/` | Shared client libraries |
 | `skills/` | External coding-agent wrapper skills; separate from runtime Skillogy knowledge |
 | `benchmark/` | Benchmarks, including the canonical `benchmark.terminal_bench` adapter |

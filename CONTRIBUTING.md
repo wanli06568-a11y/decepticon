@@ -18,6 +18,12 @@ and follow-up questions in the original discussion until a maintainer replies.
 
 **If you are not vouched, any pull request you open will be automatically closed.** The PR and its discussion are preserved. Once vouched, open a new PR (preferred) or reopen the closed one. It cannot be held open or converted to a draft to bypass the check. Org members and collaborators with push access bypass this check. AI-assisted contributions are still welcome (see [Working with AI assistants](#working-with-ai-assistants)), but the vouch request itself must be written by you, the human.
 
+## Legacy OSS web dashboard
+
+General support has ended. Please use the terminal interface for OSS work.
+We no longer accept dashboard features, routine fixes or compatibility ports.
+Report vulnerabilities privately under the [security policy](SECURITY.md#legacy-oss-web-dashboard).
+
 ## Getting Started
 
 ### Prerequisites
@@ -96,12 +102,12 @@ Use the [Feature Request](https://github.com/BitterSecurity/Decepticon/issues/ne
    - `docs:` — documentation only
    - `chore:` — maintenance
    - `refactor:` — code restructuring
-5. Add a concise Proposed entry with the PR link under Unreleased in the single
-   root [CHAGELOG.md](CHAGELOG.md). The protected
-   `scripts/changelog/sync.py` review batch corrects merged status and fills
-   missing merged entries. Maintainers curate included entries into a dated
-   section at release.
-6. **Open a PR** against `main` with a clear description of what and why.
+5. **Open a PR** against `main` with a clear description of what and why.
+6. Write a clear PR title and description and link the root
+   [CHANGELOG.md](CHANGELOG.md). Changelog additions are generated mechanically
+   from PR metadata through `scripts/changelog/sync.py` and reviewed in a
+   dedicated sync PR. Do not hand-write Proposed entries. Preserve review and
+   branch protections when publishing generated changes.
 
 ## Code Conventions
 
@@ -172,3 +178,18 @@ If you discover a security vulnerability, please follow our [Security Policy](SE
 ## License
 
 By contributing, you agree that your contributions will be licensed under the [Apache License 2.0](LICENSE).
+
+### Local workspace files
+
+Keep personal agent instructions under `.agents/`, audit output under `.audit/`
+and private task notes in a local `GOAL.md`. These files stay outside Git and
+the Docker build context. Never put credentials in a tracked example.
+The [migration goal](docs/architecture/GOAL.md) is a public architecture record.
+For a harness that discovers its configuration at the root, copy
+[the shared contract](config/verification/service-harness.toml) to an untracked
+`service-harness.toml` there. Run its checks from the repository root.
+
+Development overlays live in `config/compose/`. Existing Make targets supply
+the base file first so that relative paths keep their original meaning.
+The root `langgraph.json` preserves legacy Python checkout discovery and its
+relative package and environment paths.

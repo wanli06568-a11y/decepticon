@@ -2,7 +2,7 @@
 
 Status: authoritative design for the backend migration and the desktop
 product. This document is the source of truth for the migration; the goal and
-completion bar live in [GOAL.md](../../GOAL.md). Where the older
+completion bar live in [GOAL.md](GOAL.md). Where the older
 [phased inventory](rust-migration-roadmap.md) disagrees with this document,
 this document wins. The inventory is kept for its accurate snapshot of what is
 already ported.
@@ -124,6 +124,23 @@ binary, image, client path, and persisted state before changing the default.
   tooling with A0, and disclose them with the GOAL.md measurement rules.
   Disclose external-service differences and the measurement boundary. These
   measurements are not a default-switch gate and not a completion gate.
+
+### Shared workspace publication during migration
+
+Multiple threads may share a workspace. A thread owns its checkpoint, not
+the workspace. Independent document IDs must remain listed after concurrent
+saves and reopen. Reject a stale revision of the same document or a conflicting
+view or alias path before replacing any existing content. A retry may repair
+an incomplete publication only when the surviving files prove it belongs to
+that checkpoint. Preserve ambiguous files for recovery.
+
+For [#1436](https://github.com/BitterSecurity/Decepticon/issues/1436), test
+independent processes against the same storage and compare both IDs and the
+bytes of each revision after restart. A cooperative local file lock cannot
+establish cross-instance revision checks or protect against untrusted writers.
+For [#1396](https://github.com/BitterSecurity/Decepticon/issues/1396), also
+test disk exhaustion and interruption between snapshot and registry writes
+on the actual backend. Keep the migration gate open until these checks pass.
 
 ## 3. Track B — desktop product
 

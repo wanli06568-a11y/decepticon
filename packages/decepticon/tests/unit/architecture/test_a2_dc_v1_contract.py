@@ -14,7 +14,7 @@ from pathlib import Path
 def _repo_root() -> Path:
     here = Path(__file__).resolve()
     for parent in here.parents:
-        if (parent / "GOAL.md").is_file() and (parent / "docs").is_dir():
+        if (parent / "docs/architecture/GOAL.md").is_file():
             return parent
     raise RuntimeError("repository root not found")
 
@@ -31,7 +31,7 @@ def test_dc_v1_contract_exists_and_is_linked() -> None:
     text = _contract_text()
     assert "`/dc/v1` runtime contract" in text
     for relative in (
-        "GOAL.md",
+        "docs/architecture/GOAL.md",
         "docs/architecture/rust-quantum-migration-design.md",
         "docs/architecture/runtime-contract.md",
         "docs/architecture/system-map.md",
@@ -101,9 +101,6 @@ def test_dc_v1_contract_lists_session_operations_and_tui_events() -> None:
     missing_events = sorted(name for name in event_types if f"`{name}`" not in text)
     assert missing_events == []
 
-    work_api = (ROOT / "clients/desktop/src/work-api.ts").read_text(encoding="utf-8")
-    assert "user_content" in work_api
-    assert "assistant_content" in work_api
     assert "user_content" in text
     assert "assistant_content" in text
 
@@ -118,7 +115,7 @@ def test_dc_v1_contract_does_not_claim_a_server_or_later_stages() -> None:
         "No default Compose switch",
     ):
         assert needle in text
-    changelog = (ROOT / "CHAGELOG.md").read_text(encoding="utf-8")
+    changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
     assert "`/dc/v1` runtime contract" not in changelog
     server_doc = (ROOT / "docs/architecture/dc-v1-server.md").read_text(encoding="utf-8")
     assert "GET /dc/v1/engagements" in server_doc

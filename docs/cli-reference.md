@@ -23,9 +23,20 @@
 | `decepticon --version` | Show installed version |
 | `decepticon version` | Show installed version (same output as `--version`) |
 
+### Local data after uninstall
+
 The interactive prompt defaults to keeping the workspace. If you keep
 an existing workspace, its files remain in `~/decepticon-workspace-backup`
-after removal. Keep this directory private. Uninstalling cannot retract
+after removal. Keep this directory private. It can contain exported
+conversations with the full text and evidence you shared, even though
+removal deletes the database volumes.
+
+With either choice, separate backups and copies of exports saved outside
+the installation can remain on the device. The same applies to drafts and
+prompt history if you stored them outside the installation. Treat these
+copies as private, especially on a shared device.
+
+Uninstalling cannot retract
 telemetry already sent. See [retention and deletion requests](../TELEMETRY.md#where-it-goes-and-for-how-long).
 
 ### Scope and workflow selection
@@ -240,7 +251,7 @@ Compose project name or `$DECEPTICON_HOME`. Decode runs in the
 Set `PYTHON_CHECKPOINT_MIGRATE` when the binary is not on `PATH`.
 
 ```bash
-scripts/dev-rust.sh +1.100 build --locked --manifest-path ../python-checkpoint-migrate/Cargo.toml --bin python_checkpoint_migrate
+scripts/dev-rust.sh +1.100 build --locked --manifest-path ../../migrations/python-checkpoint/Cargo.toml --bin python_checkpoint_migrate
 BIN="$(scripts/dev-rust.sh --print-target-dir)/debug/python_checkpoint_migrate"
 "$BIN" inspect "$SOURCE"
 "$BIN" migrate "$SOURCE" "$TARGET_URI"
@@ -283,7 +294,7 @@ not establish that migrated sessions can resume.
 
 ## Interactive Terminal UI
 
-The interactive CLI is built with React 19 + [Ink](https://github.com/vadimdemedes/ink). It streams events from LangGraph in real time.
+The interactive CLI is built with React 19 + [Ink](https://github.com/vadimdemedes/ink). It streams events from the Quantum agent runtime in real time.
 
 ### Keyboard shortcuts
 
@@ -398,7 +409,7 @@ still waiting in the local queue are not submitted after exit.
    This does not switch back to Red; use `/mode red` explicitly when appropriate.
 
 These commands describe current `main`, including unreleased changes. Compare
-`/version` with [version history](../CHAGELOG.md); merging source does not update
+`/version` with [version history](../CHANGELOG.md); merging source does not update
 an installed launcher or CLI image. See [upgrade behavior](cli-experience.md#upgrade-behavior).
 
 These conveniences follow the official [Claude Code commands](https://code.claude.com/docs/en/commands),
@@ -413,7 +424,7 @@ support; no shortcuts for those capabilities are registered here.
 ### Read-only diagnosis and export
 
 Run `decepticon doctor` or `decepticon doctor --json` on the host. Required checks
-cover configuration, authentication presence, Docker, Compose and LangGraph.
+cover configuration, authentication presence, Docker, Compose and the Quantum agent. The doctor check name remains `langgraph` because that is still the Compose service and host `/ok` contract.
 Opscontrol and Blue are reported separately as optional capabilities. Checks have
 bounded timeouts and print recovery commands; they never start, stop or reset a
 service, rotate credentials, or print secret values. Authentication presence does
@@ -446,7 +457,7 @@ requests and retry delays; `DECEPTICON_STARTUP_TIMEOUT_SECONDS` remains availabl
 for genuinely slow graph initialization. Increasing it does not repair an
 unreachable published port.
 
-The same startup budget now controls LiteLLM and LangGraph's Compose healthcheck
+The same startup budget now controls LiteLLM and the Quantum agent's Compose healthcheck
 grace, so a fixed shorter health window cannot end startup first. Export a positive
 integer in the launcher's environment, for example
 `DECEPTICON_STARTUP_TIMEOUT_SECONDS=1200 decepticon start`. The default is 600
@@ -527,7 +538,7 @@ backup contains secrets and is written with owner-only permissions.
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `LANGGRAPH_PORT` | `2024` | LangGraph API server port |
+| `LANGGRAPH_PORT` | `2024` | Quantum agent API port. The variable keeps its historical name. |
 | `LITELLM_PORT` | `4000` | LiteLLM proxy port |
 | `POSTGRES_PORT` | `5432` | PostgreSQL port |
 

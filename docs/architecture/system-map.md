@@ -11,13 +11,13 @@ report. In source `main` on 2026-12-30, the default Compose service named
 interactive client lives under `clients/tui`, and the separate public-web
 image check has been removed. Published v2.2.2 still uses Python LangGraph.
 Use [the distribution contract](oss-distribution-contract.md) for the target
-install and client boundary, and [the release gate](../../GOAL.md) for what
+install and client boundary, and [the release gate](GOAL.md) for what
 remains unverified.
 
 The migration design names this stage
 [A1 System map](rust-quantum-migration-design.md): inventory entry points,
 call relationships, and the current versus target owner of each
-component. [GOAL.md](../../GOAL.md) Stage 0 requires the same
+component. [GOAL.md](GOAL.md) Stage 0 requires the same
 current/target ownership table. Data protection belongs with this stage:
 the preservation inventory records what must stay readable. This map
 does not start A2 or later stages, and it does not perform the A4
@@ -91,7 +91,7 @@ inside the running `langgraph` container.
 Desktop preview is a separate path:
 
 ```text
-Tauri clients/desktop
+Tauri desktop (private repository)
   -> work_server (Rust)
   -> SQLite $DECEPTICON_HOME/state/engagements/index.sqlite
   -> optional Quantum intake when a model route and OpenShell runtime
@@ -133,7 +133,7 @@ runtime alive.
 | `decepticon remove` | Go launcher | Same | Operator uninstall | required |
 | Default Compose `docker-compose.yml` | Python/LangGraph services | Same file with Quantum as default `langgraph` service at A5 | Launcher, Make, Compose | required |
 | `docker-compose.quantum.yml` | Opt-in Quantum preview | Becomes the default image wiring | Preview operators | preview until A5 |
-| `docker-compose.dev.yml`, `.watch.yml` | Development overlays | Development overlays | Contributors | out-of-product development |
+| `config/compose/dev.yml`, `config/compose/watch.yml` | Development overlays | Development overlays | Contributors | out-of-product development |
 | `docker-compose.havoc.yml` | Optional C2 overlay | Same optional overlay | `ops_start("c2-havoc")` when that workload is selected | required when C2 Havoc is used |
 | Per-platform packages / GHCR images | Current image set in the Stage 0 install_set | Same operational images except the agent-server image | Installer pull, launcher | required |
 
@@ -152,7 +152,7 @@ runtime alive.
 | `decepticon mcp` / `mcp serve` | Go launcher exec into `langgraph` | Thin MCP client of the Rust backend | External coding agents | required |
 | Python MCP `decepticon.mcp_server` | Python in the agent-server container | Conditional A3 port | `decepticon mcp serve` | required |
 | Headless `python -m decepticon.cli` | Python | Conditional A3 port | CI, Compose resumer, operators | required |
-| Desktop Tauri `clients/desktop` | Tauri + `work-api.ts` | Thin desktop on the shared Engagement contract | Windows/macOS app | required for the desktop product |
+| Desktop Tauri (private repository) | Tauri + `work-api.ts` | Thin desktop on the shared Engagement contract | Windows/macOS app | required for the desktop product |
 | Desktop `work_server` | Rust `runtime/quantum-agent` binary | Same process family; Work tables move to Postgres at A4 | Tauri host, local attach | preview today; required for desktop |
 | `decepticon-quantum-local` | Rust read-only local CLI | Client of the Quantum server | Local diagnostics | preview |
 | `clients/shared/streaming` | TypeScript streaming helpers | Same client helpers | Ink TUI | required |
@@ -295,8 +295,11 @@ Blue, registered only when Blue is available:
 Binaries under `runtime/quantum-agent/src/bin`:
 `server` (`decepticon-quantum-server`), `time_window_resume`,
 `decepticon-mcp`, `work_server`, `quantum_local`, `skill_audit`, `legacy_checkpoint_audit`,
-`workspace_backup`, `quantum_checkpoint_backup`, `python_checkpoint_migrate`,
 `references_hydrate`, `blue_observer`.
+
+Offline binaries have separate build boundaries. The root workspace package
+`crates/backup` owns `workspace_backup` and `quantum_checkpoint_backup`.
+The independent `migrations/python-checkpoint` package owns `python_checkpoint_migrate`.
 
 Quantum operator routes: `GET /_decepticon/local/protocol`,
 `GET /_decepticon/roles/{role}/purpose`, `GET /_decepticon/bundles`,

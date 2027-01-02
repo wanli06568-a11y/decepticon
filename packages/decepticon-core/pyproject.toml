@@ -1,7 +1,7 @@
 [project]
 name = "decepticon-core"
 # Dev version (<root VERSION>.dev0) — replaced with the git tag at build
-# time, in lockstep with the workspace. See containers/langgraph.Dockerfile,
+# time, in lockstep with the workspace. See containers/quantum-agent.Dockerfile,
 # the release workflow, and the post-release sync in RELEASE.md.
 version = "2.2.2.dev0"
 description = "Decepticon contract layer: pure types, protocols, plugin contracts, registry primitives"
@@ -46,6 +46,10 @@ Repository = "https://github.com/BitterSecurity/Decepticon"
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
+
+[tool.hatch.build]
+# Keep local files out of both archives even outside the repository checkout.
+exclude = [".agents/", ".audit/", ".codex/", ".env", ".env.*", "*.pem", "*.key"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["decepticon_core"]

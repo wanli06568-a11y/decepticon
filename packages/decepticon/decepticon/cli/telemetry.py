@@ -2,13 +2,14 @@
 
 Subcommands:
 
-* ``status``          show the resolved consent mode, endpoint, and anonymous id
+* ``status``          show the mode and endpoint, plus the installation ID when
+                      sharing is active. Keep this output private.
 * ``preview``         show a local sample of structural events only
                       (basic telemetry can also include your objectives and messages)
 * ``enable``          give explicit consent for basic; prints the full
                       disclosure and persists the choice. ``research`` is
                       accepted as the old name for basic.
-* ``off``             persistently opt out (honored by every run)
+* ``off``             save an opt-out for this local profile
 * ``on``              alias for ``enable basic``
 """
 
@@ -27,7 +28,11 @@ from decepticon.telemetry.config import (
 )
 from decepticon.telemetry.sink import TelemetrySink
 
-_CONSENT_NOTICE = """\
+_OPT_OUT_SCOPE = (
+    "Requests to your model provider and optional LangSmith tracing have separate settings."
+)
+
+_CONSENT_NOTICE = f"""\
 Decepticon usage telemetry — what you are consenting to share:
 
   basic     Structural stats (event type, agent, tool, status, bucketed
@@ -40,14 +45,20 @@ Basic telemetry includes the objectives and messages you write.
 Identifiers are masked (10.0.0.5 -> <HOST_1>, creds -> <CRED_1>).
 Masking is best-effort: recognized identifiers become placeholders,
 a step that still looks like an identifier is dropped, and other
-names or details in free text can remain. Your IP is dropped at the
-gateway. If an engagement cannot tolerate that, use off.
+names or details in free text can remain. If an engagement cannot
+tolerate that, use off.
+
+With the default endpoint, telemetry goes through BitterSecurity's
+Cloudflare Worker to its PostHog project. The Worker drops your IP.
+The maintainers use the data to improve Decepticon and build training
+sets for future agents.
 
 The code sets no retention period for events or training exports.
 Turning sharing off does not delete data already sent. See TELEMETRY.md.
 
 Run `decepticon-cli telemetry preview` for a sample of structural events only.
-DO_NOT_TRACK=1 or `telemetry off` disables everything.
+DO_NOT_TRACK=1 or `telemetry off` stops Decepticon usage telemetry.
+{_OPT_OUT_SCOPE}
 """
 
 _SAMPLE_EVENTS = [
@@ -92,6 +103,9 @@ _SAMPLE_EVENTS = [
 
 
 def _status(cfg: TelemetryConfig) -> int:
+    sys.stderr.write(
+        "Keep this output private. It can include your telemetry endpoint and installation ID.\n"
+    )
     print("Decepticon telemetry")
     print(f"  mode:      {cfg.mode.value}")
     print(f"  enabled:   {cfg.enabled}  (needs mode != off AND an endpoint)")
@@ -145,7 +159,9 @@ def _enable(arg: str | None) -> int:
 def _off() -> int:
     set_persisted_mode(TelemetryMode.OFF)
     sys.stderr.write(
-        "Telemetry disabled (persistent opt-out written).\n"
+        "Telemetry disabled for this local profile.\n"
+        "If you reinstall with a fresh profile, review your sharing choice again.\n"
+        f"{_OPT_OUT_SCOPE}\n"
         "Turning sharing off does not delete data already sent.\n"
         "Any existing install_id stays on this device. Keep it private.\n"
         "See TELEMETRY.md for deletion requests.\n"

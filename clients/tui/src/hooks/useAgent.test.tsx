@@ -24,7 +24,7 @@ vi.mock("@langchain/langgraph-sdk", () => ({
 }));
 
 vi.mock("../utils/threadStore.js", async importOriginal => ({
-  threadMetadata: (await importOriginal<typeof import("../utils/threadStore.js")>()).threadMetadata,
+  ...await importOriginal<typeof import("../utils/threadStore.js")>(),
   touchThread: vi.fn(async () => {}),
   loadThreadByIndex: vi.fn(async () => null),
   listThreads: vi.fn(async () => []),
@@ -597,6 +597,107 @@ describe("useAgent — engagement handoff lifecycle", () => {
     act(() => result.current.submit("continue"));
     await act(async () => { await vi.runAllTimersAsync(); });
     expect((mockState.client!.runs.stream as Mock).mock.calls.at(-1)?.[0]).toBe(thread);
+  });
+
+  it.each([
+    { checkpoint: { thread_id: "other" } },
+    { parent_checkpoint: { thread_id: "other" } },
+    { values: { engagement_name: "unrelated" } },
+    { values: { workspace_path: "/foreign" } },
+    { values: null },
+    { values: [] },
+    { values: { messages: "invalid" } },
+    { values: { messages: [null] } },
+  ])("refuses inconsistent saved state before showing messages or questions %#", async invalid => {
+    vi.stubEnv("DECEPTICON_THREAD_ID", "saved");
+    mockState.client!.threads.getState.mockResolvedValueOnce({
+      values: { messages: [{ type: "human", content: "비공개 🔒" }] },
+      tasks: [{ interrupts: [{ value: { type: "ask_user_question", id: "private", question: "비공개 🔒" } }] }],
+      ...invalid,
+    });
+    const { result } = renderHook(() => useAgent());
+    await act(async () => { await vi.runAllTimersAsync(); });
+    expect(result.current.error).toBeTruthy();
+    expect(result.current.error).not.toContain("비공개");
+    expect(result.current.threadId).toBeNull();
+    expect(result.current.events).toEqual([]);
+    expect(result.current.activeQuestion).toBeNull();
+  });
+
+  it("rejects a foreign selection without clearing existing history or touching it", async () => {
+    const store = await import("../utils/threadStore.js");
+    vi.stubEnv("DECEPTICON_THREAD_ID", "saved");
+    mockState.client!.threads.getState
+      .mockResolvedValueOnce({ values: { messages: [{ type: "human", content: "existing" }] } })
+      .mockResolvedValueOnce({ checkpoint: { thread_id: "other" }, values: { messages: [{ type: "ai", content: "private" }] } });
+    const { result } = renderHook(() => useAgent());
+    await act(async () => { await vi.runAllTimersAsync(); });
+    expect(result.current.threadId).toBe("saved");
+    vi.mocked(store.touchThread).mockClear();
+    act(() => result.current.resume("chosen", true));
+    await act(async () => { await vi.runAllTimersAsync(); });
+    expect(result.current.threadId).toBe("saved");
+    expect(result.current.events.map(e => e.content)).toContain("existing");
+    expect(result.current.events.map(e => e.content)).not.toContain("private");
+    expect(store.touchThread).not.toHaveBeenCalled();
+  });
+
+  it.each(["startup", "picker", "switch"])("preserves saved text and original times in array order on %s", async (mode) => {
+    const first = "2026-12-31T23:00:00.123456+09:00";
+    const second = "2026-01-01T00:00:00Z";
+    if (mode === "startup") vi.stubEnv("DECEPTICON_THREAD_ID", "saved");
+    mockState.client!.threads.getState.mockResolvedValueOnce({ values: { messages: [
+      { type: "human", content: "  <result>📚</result>  ", created_at: first },
+      { type: "ai", content: "<result>reply</result>", additional_kwargs: { created_at: second } },
+      { type: "human", content: "again", created_at: second },
+      { type: "ai", content: "legacy" },
+      { type: "ai", content: "invalid", created_at: "2026-02-30T00:00:00Z" },
+      { type: "ai", content: "local", created_at: "2026-01-01T00:00:00" },
+    ] } });
+    const { result } = renderHook(() => useAgent({ resumeThread: mode === "switch" }));
+    if (mode === "switch") {
+      await act(async () => { await vi.runAllTimersAsync(); });
+      const store = await import("../utils/threadStore.js");
+      const entry = { threadId: "saved", assistantId: "decepticon", lastUsed: second, title: "saved", legacyMetadata: false };
+      vi.mocked(store.listThreads).mockResolvedValueOnce([entry]);
+      vi.mocked(store.validateThread).mockResolvedValueOnce(entry);
+      await act(async () => { await result.current.selectAssistant("decepticon"); });
+    }
+    if (mode === "picker") act(() => result.current.resume("saved", true));
+    await act(async () => { await vi.runAllTimersAsync(); });
+    const events = result.current.events.filter(e => e.type !== "system");
+    expect(events.map(e => e.content)).toEqual(["  <result>📚</result>  ", "reply", "again", "legacy", "invalid", "local"]);
+    expect(events.map(e => e.messageCreatedAt)).toEqual([first, second, second, null, null, null]);
+    expect(new Set(events.map(e => e.timestamp)).size).toBe(1);
+  });
+
+  it("keeps the existing conversation if a selected text block is corrupt", async () => {
+    vi.stubEnv("DECEPTICON_THREAD_ID", "saved");
+    mockState.client!.threads.getState
+      .mockResolvedValueOnce({ values: { messages: [{ type: "human", content: "existing" }] } })
+      .mockResolvedValueOnce({ values: { messages: [{ type: "human", content: "partial" }, { type: "ai", content: [null] }] } });
+    const { result } = renderHook(() => useAgent());
+    await act(async () => { await vi.runAllTimersAsync(); });
+    act(() => result.current.resume("chosen", true));
+    await act(async () => { await vi.runAllTimersAsync(); });
+    expect(result.current.threadId).toBe("saved");
+    expect(result.current.events.filter(e => e.type !== "system").map(e => e.content)).toEqual(["existing"]);
+  });
+
+  it("shows repeated saved messages in order without internal entries", async () => {
+    const { result } = renderHook(() => useAgent());
+    mockState.client!.threads.getState.mockResolvedValueOnce({
+      values: { messages: [
+        { type: "human", content: "첫째 📚" },
+        { type: "ai", content: "private", additional_kwargs: { decepticon_internal: true } },
+        { type: "ai", content: "둘째" },
+        { type: "human", content: "첫째 📚" },
+      ] },
+    });
+    act(() => result.current.resume("chosen", true));
+    await act(async () => { await vi.runAllTimersAsync(); });
+    expect(result.current.events.filter(e => e.type !== "system").map(e => e.content))
+      .toEqual(["첫째 📚", "둘째", "첫째 📚"]);
   });
 
   it("restores the validated latest session transcript before allowing input", async () => {
@@ -1353,6 +1454,19 @@ describe("useAgent — engagement handoff lifecycle", () => {
     expect(result.current.assistantId).toBe("soundwave");
     expect(result.current.runState).toBe("streaming");
     await act(async () => { stream.end(); });
+  });
+
+  it("refuses a saved session reassigned between listing and opening", async () => {
+    const store = await import("../utils/threadStore.js");
+    const { result } = renderHook(() => useAgent({ resumeThread: true }));
+    await act(async () => { await vi.runAllTimersAsync(); });
+    const listed = { threadId: "saved", assistantId: "decepticon", lastUsed: "today", title: "saved", legacyMetadata: false };
+    vi.mocked(store.listThreads).mockResolvedValueOnce([listed]);
+    vi.mocked(store.validateThread).mockResolvedValueOnce({ ...listed, assistantId: "soundwave" });
+    await act(async () => { expect(await result.current.selectAssistant("decepticon")).toBe(false); });
+    expect(mockState.client!.threads.getState).not.toHaveBeenCalled();
+    expect(result.current.assistantId).toBe("soundwave");
+    expect(result.current.threadId).toBeNull();
   });
 
   it("keeps the original paused session recoverable when a mode lookup fails", async () => {

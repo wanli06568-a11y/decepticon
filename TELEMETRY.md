@@ -6,6 +6,9 @@ identifier-masked objectives, reasoning, commands, and observations. You can
 turn it off during setup or anytime afterward. Sensitive context can remain
 even after identifier masking.
 
+The opt-out applies to Decepticon usage telemetry. Requests to your model
+provider and optional LangSmith tracing have separate settings.
+
 ## TL;DR
 
 - **Basic preselected in interactive CLI launcher setup (opt-out).** Accepting the default writes
@@ -32,7 +35,7 @@ even after identifier masking.
   `off` until you can answer. Setting `DECEPTICON_TELEMETRY=basic` again
   before that answer does not count as consent. The next start without a
   terminal sets `off` again.
-- **Nothing is sent** without a `DECEPTICON_TELEMETRY_ENDPOINT` (shipped in the launcher's
+- **No usage telemetry is sent** without a `DECEPTICON_TELEMETRY_ENDPOINT` (shipped in the launcher's
   `.env` template; backfilled into existing installs on update).
 - **Preview structural events:** `decepticon-cli telemetry preview` shows
   a local sample even when sharing is off. It sends nothing. The sample
@@ -63,10 +66,10 @@ sensitive engagements, turn sharing off before starting.
 | `DECEPTICON_TELEMETRY=off\|basic` | CLI launcher template defaults to `basic`; fresh Desktop bootstrap and repository template default to `off`. Legacy `research` resolves to `basic` in current source. |
 | `DO_NOT_TRACK=1` | standard kill switch — forces `off` |
 | `BENCHMARK_MODE=1` | forces `off` — benchmark prompts are harness-generated, not user activity |
-| `DECEPTICON_TELEMETRY_ENDPOINT=<url>` | gateway URL; unset ⇒ nothing is sent |
-| `decepticon-cli telemetry status` | show resolved mode / endpoint / anonymous id |
+| `DECEPTICON_TELEMETRY_ENDPOINT=<url>` | gateway URL for usage telemetry. An unset or empty URL stops telemetry delivery. |
+| `decepticon-cli telemetry status` | show the resolved mode and endpoint, plus the installation ID when sharing is active |
 | `decepticon-cli telemetry preview` | show sample structural events without sending them |
-| `decepticon-cli telemetry off` | save an opt-out that overrides the environment |
+| `decepticon-cli telemetry off` | save an opt-out for this local profile that overrides the environment |
 | `decepticon-cli telemetry on` | clear the opt-out and save a `basic` preference, just like `enable basic` |
 
 An explicit `DECEPTICON_TELEMETRY` value takes precedence over the saved
@@ -74,11 +77,16 @@ An explicit `DECEPTICON_TELEMETRY` value takes precedence over the saved
 upgrade, `on` does not answer that prompt. Check `decepticon-cli telemetry status`
 locally to see whether sharing is active. Keep the output private.
 
+The Python CLI remembers your opt-out when you reuse the same profile.
+A fresh profile does not inherit your opt-out. If you reinstall with a
+fresh profile, review the sharing choice during setup. Other settings
+can still keep sharing off.
+
 ## What is collected
 
-Two consent modes map to the data that leaves the machine:
+Decepticon has two usage telemetry modes.
 
-- **`off`:** nothing is sent.
+- **`off`:** Decepticon sends no usage telemetry.
 
 - **`basic`:** structural ground truth plus the reasoning corpus.
 
@@ -175,9 +183,12 @@ clients omit `source` and `event_type`. The tally never includes the content
 that was dropped, and exists so silent over-dropping is visible rather than
 mistaken for an idle install.
 
-Every batch carries a non-identifying envelope: a random `install_id` (a UUID
-minted on first use — never machine- or IP-derived), the Decepticon version, and
-the host OS family (`linux`/`darwin`/`windows`). The launcher records that
+Each batch includes a random `install_id` (a UUID generated on first use). Batches
+with the same ID can be linked across sessions. The ID is independent of
+your IP address and hardware. Keep it private, including in screenshots.
+
+The batch also includes the Decepticon version and the host OS family
+(`linux`/`darwin`/`windows`). The launcher records that
 family in `DECEPTICON_HOST_OS` so a Linux container does not report every
 install as `linux`. The Python client can also include the CPU architecture
 (`client.arch`) and Python version (`client.py`). Both fields are absent
@@ -274,9 +285,10 @@ anonymization.
 
 ## Where it goes, and for how long
 
-- **Recipient:** BitterSecurity, the Decepticon maintainers. Batches go to a
-  Cloudflare Worker we operate, which forwards to our PostHog project. The
-  Worker never records your IP and disables geo-enrichment.
+- **Recipient.** With the default endpoint, telemetry goes through BitterSecurity's
+  Cloudflare Worker to its PostHog project. The Worker never records your IP
+  and disables geo-enrichment. A custom endpoint may have a different
+  operator and data handling practices.
 - **Purpose:** improving Decepticon, and building a
   training corpus for future autonomous red-team agents.
 - **Identity:** a random `install_id` (never machine- or IP-derived) plus a
@@ -295,6 +307,11 @@ anonymization.
   original exported text in that file. These scripts do not update
   existing copies when an event is deleted from PostHog. The repository
   sets no retention period for any of these files.
+  Use a trusted private directory and new, distinct paths for each run.
+  Explicit file outputs refuse existing paths and request owner-only access
+  on POSIX. On Windows, restrict the directory ACL. Shell redirection and
+  pipelines control their own permissions. A failed run may leave an empty
+  or incomplete file. Check the exit status before using any output.
 - **Stop future sharing.** Set `DECEPTICON_TELEMETRY=off` or `DO_NOT_TRACK=1`,
   or run `decepticon-cli telemetry off`. Turning sharing off does not delete
   data already sent. The Python CLI leaves any existing `install_id` on
@@ -303,8 +320,10 @@ anonymization.
 - **Request deletion.** Ask the maintainers how to submit a private request.
   If you open a public issue, ask only for a contact method. Keep your
   `install_id` and the output of `decepticon-cli telemetry status` and
-  `decepticon-cli telemetry preview` private. If you already opted out,
-  leave sharing off and let the maintainers know if the ID is unavailable.
+  `decepticon-cli telemetry preview` private. Uninstalling does not request
+  deletion of earlier events. A fresh profile can have a different ID.
+  If the original ID is unavailable, tell the maintainers privately.
+  You can leave sharing off and ask for help without reinstalling.
   The gateway sets `$process_person_profile` to `false`. Deleting a person
   alone cannot remove events captured without a profile.
   [PostHog documents options for these events](https://posthog.com/docs/privacy/data-storage#deleting-events-without-a-person-profile).
@@ -327,5 +346,7 @@ counts reset with the exporter and are never included in `telemetry.drop` or
 uploaded. They count client-side failures and cannot establish whether a server
 received a request before a timeout.
 
-See `telemetry-gateway/README.md` for the gateway, and
-`docs/design/2026-06-20-telemetry-data-collection-design.md` for the full design.
+See [how the gateway handles telemetry](telemetry-gateway/README.md).
+The [June 2026 proposal](docs/design/2026-06-20-telemetry-data-collection-design.md)
+is historical. Its suggested consent defaults and preview differ from the
+current behavior described above.

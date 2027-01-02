@@ -2,7 +2,7 @@
 
 The installer selects a [published OSS release](https://github.com/BitterSecurity/Decepticon/releases/latest),
 not the source on `main`. Use the guide at your installed version's tag for the
-matching commands. See [version history](../CHAGELOG.md) for unreleased changes.
+matching commands. See [version history](../CHANGELOG.md) for unreleased changes.
 
 ## Prerequisites
 
@@ -34,6 +34,11 @@ bash /tmp/decepticon-install.sh
 
 This installs the `decepticon` CLI to your system. The shortcut
 `curl -fsSL https://decepticon.red/install | bash` skips that review.
+
+For a v3.0.0 installation alongside existing v2.2.2 data, use a separate
+`DECEPTICON_HOME` and stack name. The v3.0.0 release does not qualify migration
+of saved v2 conversations. Follow the [v2-to-v3 installation boundary](migration/v2-to-v3.md)
+before running the new launcher against an existing home.
 
 ### Windows (PowerShell, native)
 
@@ -71,7 +76,7 @@ The interactive setup wizard guides you through:
 4. **Model Profile** — `eco` (balanced), `max` (performance), `test` (development)
 5. **LangSmith** — Optional tracing for LLM observability
 
-The wizard also asks about [basic telemetry](../TELEMETRY.md), separately from LangSmith. Fresh installs preselect sharing. Basic telemetry can include your own objectives, commands, and observations after masking. Select **No** to decline sharing.
+The CLI asks about [usage telemetry](../TELEMETRY.md#version-specific-defaults) separately from LangSmith tracing. Fresh setups preselect sharing. In v2.2.2, accepting **Yes, share** saves `DECEPTICON_TELEMETRY=research`. In the current source, accepting **Basic** saves `DECEPTICON_TELEMETRY=basic`. Both can share your objectives, commands, and observations, which may contain sensitive details even after masking. Choose **No, keep it off** to save `off` in either version.
 
 For detailed provider setup including OAuth configuration, see [Setup Guide](setup-guide.md).
 
@@ -127,7 +132,7 @@ terminal scrollback. It does not create a new engagement. Leaving the chat
 disconnects its stream; waiting local messages are not submitted after exit.
 
 This guide describes current `main`; some controls are unreleased. Check
-[version history](../CHAGELOG.md) and [upgrade behavior](cli-experience.md#upgrade-behavior)
+[version history](../CHANGELOG.md) and [upgrade behavior](cli-experience.md#upgrade-behavior)
 against your installed version. See the [full command reference](cli-reference.md#slash-commands)
 for aliases and Blue sensor commands.
 

@@ -2,6 +2,12 @@
 
 Complete installation, authentication, and configuration reference.
 
+Live source Compose starts the Quantum agent image
+(`decepticon-quantum-agent` / `decepticon-quantum-server`). The Compose
+service, container, and `LANGGRAPH_PORT` keep the historical `langgraph`
+names because the CLI, TUI, MCP, and launcher still use that client
+contract. Published `v2.2.2` still ships Python LangGraph.
+
 ---
 
 ## Table of Contents
@@ -378,7 +384,7 @@ bridge gateway. If it still cannot reach a network-bound LM Studio server, set
 `LMSTUDIO_API_BASE` to a host address reachable from the LiteLLM container.
 The onboarding wizard's `lm-studio` key is only a sentinel for servers without
 authentication; it is not an LM Studio token.
-| Custom gateway | `CUSTOM_OPENAI_API_KEY`, `CUSTOM_OPENAI_API_BASE`, `CUSTOM_OPENAI_MODEL` |
+| Custom gateway | `CUSTOM_OPENAI_API_KEY`, `CUSTOM_OPENAI_API_BASE`, `CUSTOM_OPENAI_MODEL` (required; no vendor default) |
 
 **OpenAI-compatible gateways / aggregators:**
 
@@ -827,13 +833,16 @@ decepticon remove           # Uninstall Decepticon. Workspace files may remain.
 decepticon --version        # Show installed version
 ```
 
+See [local data after uninstall](cli-reference.md#local-data-after-uninstall)
+for what the workspace choice covers and which private copies can remain.
+
 ### Service Management
 
 ```bash
 decepticon logs litellm     # LiteLLM proxy logs
-decepticon logs langgraph   # LangGraph agent logs
+decepticon logs langgraph   # Quantum agent logs (Compose service name remains langgraph)
 decepticon logs neo4j       # Knowledge graph logs
-decepticon kg-health        # Neo4j connection diagnostics
+decepticon kg-health        # Quantum runtime and Neo4j diagnostics
 ```
 
 See [CLI Reference](cli-reference.md) for the complete command list.
@@ -850,10 +859,10 @@ Complete walkthrough from zero to a running autonomous engagement, covering ever
 # One-line install (Linux/macOS)
 curl -fsSL https://decepticon.red/install | bash
 
-# Or from source
+# Or from source: launcher + locally built images, isolated .dogfood home
 git clone https://github.com/BitterSecurity/Decepticon.git
 cd Decepticon
-make install
+make dogfood
 ```
 
 Verify:
@@ -879,7 +888,7 @@ The wizard walks through 6 screens:
 | 5 | Profile | `eco` (balanced), `max` (performance), `test` (dev), `custom` (any model) |
 | 6 | Observability | Optional LangSmith tracing |
 
-The wizard asks about [basic telemetry](../TELEMETRY.md) separately from LangSmith. Fresh installs preselect sharing. Your objectives, commands, and observations may still contain sensitive text after masking. Select **No** to decline sharing.
+The CLI asks about [usage telemetry](../TELEMETRY.md#version-specific-defaults) separately from LangSmith tracing. Fresh setups preselect sharing. In v2.2.2, accepting **Yes, share** saves `DECEPTICON_TELEMETRY=research`. In the current source, accepting **Basic** saves `DECEPTICON_TELEMETRY=basic`. Both can share your objectives, commands, and observations, which may contain sensitive details even after masking. Choose **No, keep it off** to save `off` in either version.
 
 Configuration saves to `~/.decepticon/.env`. Re-run anytime with `decepticon onboard --reset`.
 
@@ -894,7 +903,7 @@ This single command:
 1. **Validates** your `.env` configuration
 2. **Pulls** Docker images (first run only, ~2 GB)
 3. **Starts** the core services in dependency order:
-   - PostgreSQL → LiteLLM proxy → Neo4j → Sandbox → LangGraph → CLI
+   - PostgreSQL → LiteLLM proxy → Neo4j → Sandbox → Quantum agent → CLI
 4. **Waits** for all healthchecks to pass (~60-120s first run, ~10s subsequent)
 5. **Shows** the engagement picker
 6. **Launches** the interactive terminal CLI
@@ -906,7 +915,7 @@ Once running, you have:
 | Service | Port | Purpose |
 |---------|------|---------|
 | **LiteLLM** | 4000 | LLM API gateway — routes to providers, tracks usage, handles fallback |
-| **LangGraph** | 2024 | Agent runtime — hosts all 17 agents as a streaming API |
+| **Quantum agent** | 2024 | Agent runtime — hosts the agents as a streaming API. Compose still names this service `langgraph`. |
 | **Neo4j** | 7474/7687 | Knowledge graph — persistent attack chain memory |
 | **Sandbox** | (internal) | Isolated Kali Linux — runs all offensive tools |
 | **PostgreSQL** | 5432 | Persistence — LiteLLM usage logs |
@@ -1032,13 +1041,13 @@ decepticon
 
 ```bash
 decepticon status       # Container status (docker compose ps)
-decepticon kg-health    # Knowledge graph diagnostics (LangGraph + Neo4j connection)
+decepticon kg-health    # Knowledge graph diagnostics (Quantum runtime + Neo4j connection)
 ```
 
 **View logs for specific service:**
 
 ```bash
-decepticon logs              # LangGraph (default)
+decepticon logs              # Quantum agent (default Compose service langgraph)
 decepticon logs litellm      # LLM proxy
 decepticon logs neo4j        # Knowledge graph
 ```
@@ -1085,7 +1094,7 @@ LANGSMITH_PROJECT=decepticon
 ### Custom Ports
 
 ```bash
-LANGGRAPH_PORT=2024   # Agent runtime
+LANGGRAPH_PORT=2024   # Quantum agent API (historical env var name)
 LITELLM_PORT=4000     # LLM proxy
 POSTGRES_PORT=5432    # Database
 ```

@@ -1,6 +1,6 @@
 # Rust development builds
 
-Run these commands from the Decepticon task worktree. The wrapper runs Cargo in
+Run these commands from the Decepticon task worktree. The wrapper normally runs Cargo in
 `runtime/quantum-agent`; specify the required toolchain and lockfile as usual:
 
 ```bash
@@ -8,8 +8,15 @@ scripts/dev-rust.sh --print-target-dir
 scripts/dev-rust.sh --focused +1.100 test --locked --lib
 scripts/dev-rust.sh +1.100 test --locked --all-targets
 scripts/dev-rust.sh +1.100 clippy --locked --all-targets -- -D warnings
-scripts/dev-rust.sh +1.100 test --locked --all-targets --manifest-path ../python-checkpoint-migrate/Cargo.toml
+scripts/dev-rust.sh +1.100 test --locked --all-targets --manifest-path ../../migrations/python-checkpoint/Cargo.toml
 ```
+
+The offline `workspace_backup` and `quantum_checkpoint_backup` binaries share
+the root workspace package `crates/backup`. Existing wrapper commands with
+`--bin` select this package and keep the same target directory. Build them
+separately from runtime targets. To test both from the repository root, run
+`cargo +1.100 test --locked -p decepticon-backup --all-targets`.
+An explicit `--manifest-path` is still resolved from the runtime directory.
 
 `--print-target-dir` prints the effective cache path without building or
 creating it. The default is `decepticon-cargo-target` inside the Git common
@@ -24,7 +31,7 @@ target. Noncompiling commands such as `fmt`, `metadata`, `fetch`, and `tree`, an
 compiling unless listed as read-only in `scripts/dev-rust.sh`.
 
 The Python checkpoint migration helper is a separate Cargo package under
-`runtime/python-checkpoint-migrate`. Its database dependency must not change
+`migrations/python-checkpoint`. Its database dependency must not change
 the pinned Work graph's runtime manifest. Pass its manifest path to the same
 wrapper so the shared target and build slot also cover the helper.
 
